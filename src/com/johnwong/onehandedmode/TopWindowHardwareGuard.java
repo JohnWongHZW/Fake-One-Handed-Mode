@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Properties;
 
 /**
- * Durable snapshot & restore guard for Lubenwei mode:
+ * Durable snapshot & restore guard for Top Window Mode:
  * - Media volume & mute state (route-verified so headphone swaps never clobber another device)
  * - Auto-brightness mode
  * - Wi-Fi power state
@@ -31,20 +31,46 @@ import java.util.Properties;
  * - Location mode
  *
  * Uses AtomicFile journals in /data/system so even an unexpected reboot restores prior state.
+ * When all hardware switches are disabled, applyAll() performs zero disk I/O and touches no radios.
  */
-final class LubenweiHardwareGuard {
+final class TopWindowHardwareGuard {
     private static final int MUSIC = AudioManager.STREAM_MUSIC;
-    private static final String ATTRIBUTION_TAG = "onehanded_lubenwei";
+    private static final String ATTRIBUTION_TAG = "onehanded_top_window";
+    private static final AudioAttributes MEDIA_ATTRIBUTES = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build();
+
+    private static final Method GET_CURRENT_USER = Reflect.findMethodOrNull(
+            Reflect.findClassOrNull("android.app.ActivityManager", null), "getCurrentUser");
+    private static final Method SYS_GET_INT_FOR_USER = Reflect.findMethodOrNull(
+            Settings.System.class, "getIntForUser", ContentResolver.class, String.class, int.class, int.class);
+    private static final Method SYS_PUT_INT_FOR_USER = Reflect.findMethodOrNull(
+            Settings.System.class, "putIntForUser", ContentResolver.class, String.class, int.class, int.class);
+    private static final Method SEC_GET_INT_FOR_USER = Reflect.findMethodOrNull(
+            Settings.Secure.class, "getIntForUser", ContentResolver.class, String.class, int.class, int.class);
+    private static final Method SEC_PUT_INT_FOR_USER = Reflect.findMethodOrNull(
+            Settings.Secure.class, "putIntForUser", ContentResolver.class, String.class, int.class, int.class);
+    private static final Method USER_HANDLE_OF = Reflect.findMethodOrNull(UserHandle.class, "of", int.class);
 
     private final Context context;
+    private final Context attrContext;
     private final AudioManager audio;
-    private final AtomicFile stateJournal = new AtomicFile(new File("/data/system/onehandedmode-lubenwei-state.properties"));
+    private final Method getDevicesForStreamMethod;
+    private final Method getLastAudibleStreamVolumeMethod;
+    private final Method getDevicesForAttributesMethod;
+    private final AtomicFile stateJournal = new AtomicFile(new File("/data/system/onehandedmode-top-window-state.properties"));
 
     private Properties saved;
 
-    LubenweiHardwareGuard(Context context, AudioManager audio) {
+    TopWindowHardwareGuard(Context context, AudioManager audio) {
         this.context = context;
+        this.attrContext = createAttributedContext(context);
         this.audio = audio;
+        Class<?> audioCls = audio != null ? audio.getClass() : AudioManager.class;
+        this.getDevicesForStreamMethod = Reflect.findMethodOrNull(audioCls, "getDevicesForStream", int.class);
+        this.getLastAudibleStreamVolumeMethod = Reflect.findMethodOrNull(audioCls, "getLastAudibleStreamVolume", int.class);
+        this.getDevicesForAttributesMethod = Reflect.findMethodOrNull(audioCls, "getDevicesForAttributes", AudioAttributes.class);
     }
 
     boolean hasPendingRestore() {
@@ -62,13 +88,17 @@ final class LubenweiHardwareGuard {
                 p.load(in);
             }
             if (!"2".equals(p.getProperty("version"))) {
-                throw new IllegalStateException("未知卢本伟状态备份格式");
+                throw new IllegalStateException("未知顶窗模式状态备份格式");
             }
             saved = p;
         }
     }
 
     void applyAll(ModuleConfig cfg) throws Exception {
+        if (!cfg.hasAnyTopWindowHardwareGuard()) {
+            Diagnostics.add("顶窗模式硬件管控均未启用，跳过硬件状态变更");
+            return;
+        }
         long token = Binder.clearCallingIdentity();
         try {
             Properties snap = new Properties();
@@ -76,63 +106,66 @@ final class LubenweiHardwareGuard {
 
             // 1. Capture hardware states before mutating anything
             boolean wifiWasOn = false;
-            if (cfg.lbwDisableWifi) {
+            if (cfg.topWindowDisableWifi) {
                 wifiWasOn = isWifiEnabled();
                 snap.setProperty("wifiSaved", "true");
                 snap.setProperty("wifiWasOn", Boolean.toString(wifiWasOn));
             }
 
             boolean btWasOn = false;
-            if (cfg.lbwDisableBluetooth) {
+            if (cfg.topWindowDisableBluetooth) {
                 btWasOn = isBluetoothEnabled();
                 snap.setProperty("btSaved", "true");
                 snap.setProperty("btWasOn", Boolean.toString(btWasOn));
             }
 
             int prevBrightnessMode = -1;
-            if (cfg.lbwDisableAutoBrightness) {
+            if (cfg.topWindowDisableAutoBrightness) {
                 prevBrightnessMode = getBrightnessMode();
                 snap.setProperty("brightnessSaved", "true");
                 snap.setProperty("brightnessMode", Integer.toString(prevBrightnessMode));
             }
 
             int prevLocationMode = -1;
-            if (cfg.lbwDisableLocation) {
+            if (cfg.topWindowDisableLocation) {
                 prevLocationMode = getLocationMode();
                 snap.setProperty("locationSaved", "true");
                 snap.setProperty("locationMode", Integer.toString(prevLocationMode));
             }
 
-            // Persist hardware snapshot first so crash mid-apply can still restore
+            // Persist hardware snapshot first so a crash mid-apply can still restore cleanly
             saved = snap;
             writeJournal();
 
             // 2. Turn off Bluetooth before snapping audio route if BT was active,
             // avoiding immediate route-change exit when BT headphones disconnect.
-            if (cfg.lbwDisableBluetooth && btWasOn) {
+            if (cfg.topWindowDisableBluetooth && btWasOn) {
                 setBluetoothEnabled(false);
                 try { Thread.sleep(280); } catch (InterruptedException ignored) {}
             }
-            if (cfg.lbwDisableWifi && wifiWasOn) {
+            if (cfg.topWindowDisableWifi && wifiWasOn) {
                 setWifiEnabled(false);
             }
-            if (cfg.lbwDisableAutoBrightness && prevBrightnessMode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC) {
+            if (cfg.topWindowDisableAutoBrightness && prevBrightnessMode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC) {
                 setBrightnessMode(Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
             }
-            if (cfg.lbwDisableLocation && prevLocationMode != 0) {
+            if (cfg.topWindowDisableLocation && prevLocationMode != 0) {
                 setLocationEnabled(false, 0);
             }
 
             // 3. Snapshot & mute media audio
-            if (cfg.lbwMuteMedia) {
-                if (!audio.isVolumeFixed()) {
+            if (cfg.topWindowMuteMedia) {
+                if (audio == null || getDevicesForStreamMethod == null
+                        || getLastAudibleStreamVolumeMethod == null || getDevicesForAttributesMethod == null) {
+                    Diagnostics.add("当前系统音频路由接口不可用，已跳过媒体静音保护");
+                } else if (!audio.isVolumeFixed()) {
                     int route = route();
                     if (route != 0 && Integer.bitCount(route) == 1) {
                         snap.setProperty("audioSaved", "true");
                         snap.setProperty("route", Integer.toString(route));
                         snap.setProperty("routeIdentity", routeIdentity());
                         snap.setProperty("index", Integer.toString(
-                                (Integer) Reflect.callMethod(audio, "getLastAudibleStreamVolume", MUSIC)));
+                                (Integer) getLastAudibleStreamVolumeMethod.invoke(audio, MUSIC)));
                         snap.setProperty("muted", Boolean.toString(audio.isStreamMute(MUSIC)));
                         saved = snap;
                         writeJournal();
@@ -145,18 +178,18 @@ final class LubenweiHardwareGuard {
                     }
                 }
             }
-            Diagnostics.add("卢本伟环境已应用: mute=" + cfg.lbwMuteMedia
-                    + ", noAutoBright=" + cfg.lbwDisableAutoBrightness
-                    + ", noWifi=" + cfg.lbwDisableWifi
-                    + ", noBt=" + cfg.lbwDisableBluetooth
-                    + ", noLoc=" + cfg.lbwDisableLocation);
+            Diagnostics.add("顶窗环境管控已应用: mute=" + cfg.topWindowMuteMedia
+                    + ", noAutoBright=" + cfg.topWindowDisableAutoBrightness
+                    + ", noWifi=" + cfg.topWindowDisableWifi
+                    + ", noBt=" + cfg.topWindowDisableBluetooth
+                    + ", noLoc=" + cfg.topWindowDisableLocation);
         } finally {
             Binder.restoreCallingIdentity(token);
         }
     }
 
     void enforceMuteIfNeeded() {
-        if (hasAudioSnapshot() && audio.getStreamVolume(MUSIC) != 0) {
+        if (hasAudioSnapshot() && audio != null && audio.getStreamVolume(MUSIC) != 0) {
             long token = Binder.clearCallingIdentity();
             try {
                 audio.setStreamVolume(MUSIC, 0, 0);
@@ -225,7 +258,7 @@ final class LubenweiHardwareGuard {
             if (audioDone) {
                 stateJournal.delete();
                 saved = null;
-                Diagnostics.add("卢本伟环境与原音量均已完整恢复");
+                Diagnostics.add("顶窗环境与原音量均已完整恢复");
                 return "";
             } else {
                 writeJournal();
@@ -239,46 +272,49 @@ final class LubenweiHardwareGuard {
         }
     }
 
-    private Context attributedContext() {
+    private static Context createAttributedContext(Context base) {
         if (Build.VERSION.SDK_INT >= 30) {
             try {
-                return context.createAttributionContext(ATTRIBUTION_TAG);
+                return base.createAttributionContext(ATTRIBUTION_TAG);
             } catch (Throwable ignored) {}
         }
-        return context;
+        return base;
+    }
+
+    private Context attributedContext() {
+        return attrContext;
     }
 
     private int currentUserId() {
         try {
-            return (Integer) Reflect.callStaticMethod(
-                    Class.forName("android.app.ActivityManager"), "getCurrentUser");
-        } catch (Throwable ignored) {
-            return 0;
-        }
+            if (GET_CURRENT_USER != null) {
+                return (Integer) GET_CURRENT_USER.invoke(null);
+            }
+        } catch (Throwable ignored) {}
+        return 0;
     }
 
     private int getBrightnessMode() {
         try {
-            Method getInt = Settings.System.class.getDeclaredMethod(
-                    "getIntForUser", ContentResolver.class, String.class, int.class, int.class);
-            return (Integer) getInt.invoke(null, context.getContentResolver(),
-                    Settings.System.SCREEN_BRIGHTNESS_MODE, 0, currentUserId());
-        } catch (Throwable ignored) {
-            return Settings.System.getInt(context.getContentResolver(),
-                    Settings.System.SCREEN_BRIGHTNESS_MODE, 0);
-        }
+            if (SYS_GET_INT_FOR_USER != null) {
+                return (Integer) SYS_GET_INT_FOR_USER.invoke(null, context.getContentResolver(),
+                        Settings.System.SCREEN_BRIGHTNESS_MODE, 0, currentUserId());
+            }
+        } catch (Throwable ignored) {}
+        return Settings.System.getInt(context.getContentResolver(),
+                Settings.System.SCREEN_BRIGHTNESS_MODE, 0);
     }
 
     private void setBrightnessMode(int mode) {
         try {
-            Method putInt = Settings.System.class.getDeclaredMethod(
-                    "putIntForUser", ContentResolver.class, String.class, int.class, int.class);
-            putInt.invoke(null, context.getContentResolver(),
-                    Settings.System.SCREEN_BRIGHTNESS_MODE, mode, currentUserId());
-        } catch (Throwable ignored) {
-            Settings.System.putInt(context.getContentResolver(),
-                    Settings.System.SCREEN_BRIGHTNESS_MODE, mode);
-        }
+            if (SYS_PUT_INT_FOR_USER != null) {
+                SYS_PUT_INT_FOR_USER.invoke(null, context.getContentResolver(),
+                        Settings.System.SCREEN_BRIGHTNESS_MODE, mode, currentUserId());
+                return;
+            }
+        } catch (Throwable ignored) {}
+        Settings.System.putInt(context.getContentResolver(),
+                Settings.System.SCREEN_BRIGHTNESS_MODE, mode);
     }
 
     @SuppressWarnings("deprecation")
@@ -371,13 +407,12 @@ final class LubenweiHardwareGuard {
 
     private int getLocationMode() {
         try {
-            Method getInt = Settings.Secure.class.getDeclaredMethod(
-                    "getIntForUser", ContentResolver.class, String.class, int.class, int.class);
-            return (Integer) getInt.invoke(null, context.getContentResolver(),
-                    "location_mode", 0, currentUserId());
-        } catch (Throwable ignored) {
-            return Settings.Secure.getInt(context.getContentResolver(), "location_mode", 0);
-        }
+            if (SEC_GET_INT_FOR_USER != null) {
+                return (Integer) SEC_GET_INT_FOR_USER.invoke(null, context.getContentResolver(),
+                        "location_mode", 0, currentUserId());
+            }
+        } catch (Throwable ignored) {}
+        return Settings.Secure.getInt(context.getContentResolver(), "location_mode", 0);
     }
 
     private void setLocationEnabled(boolean enable, int targetMode) {
@@ -385,12 +420,11 @@ final class LubenweiHardwareGuard {
         boolean done = false;
         try {
             LocationManager lm = attributedContext().getSystemService(LocationManager.class);
-            if (lm != null) {
+            if (lm != null && USER_HANDLE_OF != null) {
                 Method setForUser = Reflect.findMethodOrNull(
                         lm.getClass(), "setLocationEnabledForUser", boolean.class, UserHandle.class);
-                Method ofUser = Reflect.findMethodOrNull(UserHandle.class, "of", int.class);
-                if (setForUser != null && ofUser != null) {
-                    setForUser.invoke(lm, enable, ofUser.invoke(null, userId));
+                if (setForUser != null) {
+                    setForUser.invoke(lm, enable, USER_HANDLE_OF.invoke(null, userId));
                     done = true;
                 }
             }
@@ -398,24 +432,20 @@ final class LubenweiHardwareGuard {
             Diagnostics.add("LocationManager 切换尝试失败，回退 Settings: " + Diagnostics.concise(t));
         }
         try {
-            Method putInt = Settings.Secure.class.getDeclaredMethod(
-                    "putIntForUser", ContentResolver.class, String.class, int.class, int.class);
-            putInt.invoke(null, context.getContentResolver(), "location_mode", enable ? targetMode : 0, userId);
+            if (SEC_PUT_INT_FOR_USER != null) {
+                SEC_PUT_INT_FOR_USER.invoke(null, context.getContentResolver(), "location_mode", enable ? targetMode : 0, userId);
+            }
         } catch (Throwable t) {
             if (!done) Diagnostics.add("定位状态切换失败: " + Diagnostics.concise(t));
         }
     }
 
-    private int route() {
-        return (Integer) Reflect.callMethod(audio, "getDevicesForStream", MUSIC);
+    private int route() throws Exception {
+        return (Integer) getDevicesForStreamMethod.invoke(audio, MUSIC);
     }
 
-    private String routeIdentity() {
-        AudioAttributes a = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build();
-        List<?> devices = (List<?>) Reflect.callMethod(audio, "getDevicesForAttributes", a);
+    private String routeIdentity() throws Exception {
+        List<?> devices = (List<?>) getDevicesForAttributesMethod.invoke(audio, MEDIA_ATTRIBUTES);
         if (devices == null || devices.size() != 1) throw new IllegalStateException("媒体输出设备无法唯一识别");
         Object d = devices.get(0);
         return Reflect.callMethod(d, "getType") + ":" + Reflect.callMethod(d, "getAddress");
@@ -425,7 +455,7 @@ final class LubenweiHardwareGuard {
         FileOutputStream out = null;
         try {
             out = stateJournal.startWrite();
-            saved.store(out, "Lubenwei mode snapshot: media volume & hardware states");
+            saved.store(out, "Top Window Mode snapshot: media volume & hardware states");
             stateJournal.finishWrite(out);
             File f = stateJournal.getBaseFile();
             f.setReadable(false, false);

@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.johnwong.onehandedmode"
-    android:versionCode="125"
-    android:versionName="1.2.5">
+    android:versionCode="126"
+    android:versionName="1.2.6">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
 
     <permission
         android:name="com.johnwong.onehandedmode.permission.CONTROL"
         android:protectionLevel="signature" />
     <uses-permission android:name="com.johnwong.onehandedmode.permission.CONTROL" />
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:name=".ModuleApp"
@@ -59,10 +60,10 @@
         </service>
 
         <service
-            android:name=".LubenweiTileService"
+            android:name=".TopWindowTileService"
             android:exported="true"
-            android:label="卢本伟模式"
-            android:icon="@drawable/ic_tile_lubenwei"
+            android:label="顶窗模式"
+            android:icon="@drawable/ic_tile_top_window"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

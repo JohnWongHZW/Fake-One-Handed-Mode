@@ -8,7 +8,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 
 /**
- * Full-screen edge gesture & black-region touch shield for Lubenwei camera-side landscape mode.
+ * Full-screen edge gesture & black-region touch shield for Top Window camera-side landscape mode.
  *
  * Runs on SystemUI's highest-priority [Gesture Monitor] onehanded-touch InputMonitor so it can:
  *   1. Pilfer & absorb accidental touches in the right 2/3 pure-black area (preventing portrait
@@ -22,7 +22,7 @@ import android.view.MotionEvent;
  * Top-edge Control Center & Notification Shade pull-down are handled 100% natively by SystemUI
  * through View.dispatchPointerEvent coordinate mapping (true finger-tracking expansion).
  */
-final class LubenweiGestureRelay {
+final class TopWindowGestureRelay {
     interface Callback {
         void pilferPointers();
         boolean isShadeHandlingTouch(long downTime);
@@ -36,6 +36,7 @@ final class LubenweiGestureRelay {
     private static final long RECENTS_HOLD_MS = 240L;
 
     private final Context context;
+    private final KeyguardManager keyguardManager;
     private final Handler handler;
     private final Callback callback;
     private final float density;
@@ -73,8 +74,9 @@ final class LubenweiGestureRelay {
         }
     };
 
-    LubenweiGestureRelay(Context context, Handler handler, Callback callback) {
+    TopWindowGestureRelay(Context context, Handler handler, Callback callback) {
         this.context = context;
+        this.keyguardManager = context.getSystemService(KeyguardManager.class);
         this.handler = handler;
         this.callback = callback;
         this.density = context.getResources().getDisplayMetrics().density;
@@ -103,8 +105,8 @@ final class LubenweiGestureRelay {
             return;
         }
 
-        float s = Geometry.lubenweiScale(width, height);
-        float targetX = Geometry.lubenweiTargetX(width, height);
+        float s = Geometry.topWindowScale(width, height);
+        float targetX = Geometry.topWindowTargetX(width, height);
         float physX = event.getRawX();
         float physY = event.getRawY();
         float u = physY / s;
@@ -137,9 +139,9 @@ final class LubenweiGestureRelay {
                 downV = lastV = holdAnchorV = v;
 
                 // True phone-proportioned edge bands (in logical portrait pixels):
-                // - Status bar top zone: 48dp (144px on 3x) -> untouched here, handled natively by StatusBarWindowView
-                // - Bottom nav gesture zone: 34dp (102px) -> below app bottom tabs, zero mis-taps
-                // - Left/Right back zones: 26dp (78px) inward, plus comfortable right-side outer margin into black border
+                // - Status bar top zone: 48dp -> untouched here, handled natively by StatusBarWindowView
+                // - Bottom nav gesture zone: 34dp -> below app bottom tabs, zero mis-taps
+                // - Left/Right back zones: 26dp inward, plus comfortable right-side outer margin into black border
                 float topSafe = 48f * density;
                 float bottomBand = 34f * density;
                 float sideBand = 26f * density;
@@ -160,41 +162,27 @@ final class LubenweiGestureRelay {
                 float du = u - downU;
                 float dv = v - downV;
 
-                if (activeEdge == EDGE_LEFT) {
-                    // Cancel if user is clearly scrolling vertically along the edge
+                if (activeEdge == EDGE_LEFT || activeEdge == EDGE_RIGHT) {
                     if (Math.abs(dv) > 36f * density && Math.abs(dv) > Math.abs(du) * 1.2f) {
                         reset();
                         return;
                     }
-                    if (du >= 64f * density && Math.abs(du) > Math.abs(dv) * 1.55f) {
-                        fired = true;
-                        claimPilfer();
-                        vibrateLight();
-                        injectKey(KeyEvent.KEYCODE_BACK);
-                    }
-                } else if (activeEdge == EDGE_RIGHT) {
-                    if (Math.abs(dv) > 36f * density && Math.abs(dv) > Math.abs(du) * 1.2f) {
-                        reset();
-                        return;
-                    }
-                    if (du <= -64f * density && Math.abs(du) > Math.abs(dv) * 1.55f) {
+                    float inwardDu = activeEdge == EDGE_LEFT ? du : -du;
+                    if (inwardDu >= 64f * density && inwardDu > Math.abs(dv) * 1.55f) {
                         fired = true;
                         claimPilfer();
                         vibrateLight();
                         injectKey(KeyEvent.KEYCODE_BACK);
                     }
                 } else if (activeEdge == EDGE_BOTTOM) {
-                    // If Control Center / Notification Shade is expanded, let native swipe-up dismiss it
                     if (isShadeOrKeyguardBlocking(downTime)) {
                         reset();
                         return;
                     }
-                    // Cancel if user swipes horizontally or downward
                     if (dv > 24f * density || (Math.abs(du) > 48f * density && Math.abs(du) >= Math.abs(dv))) {
                         reset();
                         return;
                     }
-                    // Once clearly dragging upward from the bottom edge, pilfer so underlying app doesn't scroll
                     if (!pilfered && dv <= -44f * density && Math.abs(dv) > Math.abs(du) * 1.6f) {
                         claimPilfer();
                     }
@@ -246,8 +234,7 @@ final class LubenweiGestureRelay {
 
     private boolean isKeyguardLocked() {
         try {
-            KeyguardManager km = context.getSystemService(KeyguardManager.class);
-            return km != null && km.isKeyguardLocked();
+            return keyguardManager != null && keyguardManager.isKeyguardLocked();
         } catch (Throwable ignored) {
             return false;
         }

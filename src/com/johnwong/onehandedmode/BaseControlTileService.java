@@ -7,8 +7,8 @@ import android.os.Looper;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
-/** Quick Settings tile controlling Lubenwei Mode directly via system_server. */
-public final class LubenweiTileService extends TileService {
+/** Shared polling & re-entrancy guarded base class for One-Handed and Top Window Quick Settings tiles. */
+abstract class BaseControlTileService extends TileService {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean listening;
     private boolean pending;
@@ -18,10 +18,15 @@ public final class LubenweiTileService extends TileService {
         @Override public void run() {
             if (listening) {
                 query("status");
-                handler.postDelayed(this, 1400);
+                handler.postDelayed(this, pollIntervalMs());
             }
         }
     };
+
+    protected abstract String toggleOp();
+    protected abstract long pollIntervalMs();
+    protected abstract void dispatchRequest(Intent req, ControlBridge.Reply callback);
+    protected abstract void renderTile(Tile tile, Bundle state);
 
     @Override public void onStartListening() {
         super.onStartListening();
@@ -36,45 +41,38 @@ public final class LubenweiTileService extends TileService {
         super.onStopListening();
     }
 
+    @Override public void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
     @Override public void onClick() {
         super.onClick();
-        if (isLocked()) unlockAndRun(() -> query("toggle"));
-        else query("toggle");
+        String op = toggleOp();
+        if (isLocked()) unlockAndRun(() -> query(op));
+        else query(op);
     }
 
     private void query(String op) {
+        String toggle = toggleOp();
         if (pending) {
-            if ("toggle".equals(op)) queuedToggle = true;
+            if (toggle.equals(op)) queuedToggle = true;
             return;
         }
         pending = true;
         Intent req = new Intent().putExtra("op", op);
-        if ("toggle".equals(op)) {
+        if (toggle.equals(op)) {
             ModuleConfig cfg = ModuleConfig.fromPreferences(((ModuleApp) getApplication()).getActivePreferences());
             req.putExtras(cfg.toBundle());
         }
-        ControlBridge.requestSystem(this, req, state -> {
+        dispatchRequest(req, state -> {
             pending = false;
-            update(state);
+            Tile t = getQsTile();
+            if (t != null) renderTile(t, state);
             if (queuedToggle) {
                 queuedToggle = false;
-                query("toggle");
+                query(toggle);
             }
         });
-    }
-
-    private void update(Bundle b) {
-        Tile t = getQsTile();
-        if (t == null) return;
-        boolean connected = b.getBoolean("systemConnected");
-        boolean active = connected && b.getBoolean("active");
-        boolean available = connected && (b.getBoolean("ready") || active);
-        t.setLabel("卢本伟模式");
-        t.setState(available ? (active ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE) : Tile.STATE_UNAVAILABLE);
-        t.setSubtitle(available
-                ? (active ? "运行中 · 点击恢复" : "左侧 1/3 横屏")
-                : "请勾选系统框架作用域");
-        t.setContentDescription("卢本伟模式，" + (active ? "已开启" : "未开启"));
-        t.updateTile();
     }
 }

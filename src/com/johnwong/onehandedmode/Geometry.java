@@ -25,16 +25,6 @@ public final class Geometry {
         return (float) Math.sqrt(Math.max(0f, 1f - f * f));
     }
 
-    public static int[] handFrame(int width, int height, float scale, boolean left) {
-        if (width < 320 || height <= width || !Float.isFinite(scale)
-                || scale < Protocol.MIN_PERCENT / 100f || scale > Protocol.MAX_PERCENT / 100f) {
-            throw new IllegalArgumentException("仅支持竖屏等比单手模式");
-        }
-        int w = Math.round(width * scale);
-        int h = Math.round(height * scale);
-        return new int[] {left ? 0 : width - w, height - h, left ? w : width, height};
-    }
-
     /**
      * 3x3 row-major matrix mapping logical portrait coordinates (u, v) into physical display
      * coordinates (physX, physY) for proportional One-Handed Mode:
@@ -66,7 +56,7 @@ public final class Geometry {
      * Uniform scale factor to fit a full portrait screen (width x height) rotated 90 degrees
      * inside the camera-side (left 1/3 when held landscape with front camera on the left) viewport.
      */
-    public static float lubenweiScale(int nativeWidth, int nativeHeight) {
+    public static float topWindowScale(int nativeWidth, int nativeHeight) {
         if (nativeWidth < 320 || nativeHeight <= nativeWidth) {
             throw new IllegalArgumentException("Unsupported display geometry");
         }
@@ -75,9 +65,9 @@ public final class Geometry {
         return Math.min(byHeight, byThird);
     }
 
-    /** Horizontal physical origin (X offset) of the 90-degree CW rotated Lubenwei viewport. */
-    public static float lubenweiTargetX(int nativeWidth, int nativeHeight) {
-        float s = lubenweiScale(nativeWidth, nativeHeight);
+    /** Horizontal physical origin (X offset) of the 90-degree CW rotated Top Window viewport. */
+    public static float topWindowTargetX(int nativeWidth, int nativeHeight) {
+        float s = topWindowScale(nativeWidth, nativeHeight);
         return (nativeWidth + s * nativeHeight) / 2f;
     }
 
@@ -87,8 +77,8 @@ public final class Geometry {
      *   physX = -s * v + targetX
      *   physY =  s * u
      */
-    public static float[] lubenweiForwardMatrixValues(int nativeWidth, int nativeHeight) {
-        float s = lubenweiScale(nativeWidth, nativeHeight);
+    public static float[] topWindowForwardMatrixValues(int nativeWidth, int nativeHeight) {
+        float s = topWindowScale(nativeWidth, nativeHeight);
         float targetX = (nativeWidth + s * nativeHeight) / 2f;
         return new float[] {
             0f, -s, targetX,
@@ -98,13 +88,13 @@ public final class Geometry {
     }
 
     /**
-     * Exact inverse of {@link #lubenweiForwardMatrixValues(int, int)}, mapping physical display
+     * Exact inverse of {@link #topWindowForwardMatrixValues(int, int)}, mapping physical display
      * coordinates (physX, physY) back into logical portrait coordinates (u, v):
      *   u =  physY / s
      *   v = (targetX - physX) / s
      */
-    public static float[] lubenweiInverseMatrixValues(int nativeWidth, int nativeHeight) {
-        float s = lubenweiScale(nativeWidth, nativeHeight);
+    public static float[] topWindowInverseMatrixValues(int nativeWidth, int nativeHeight) {
+        float s = topWindowScale(nativeWidth, nativeHeight);
         float invS = 1f / s;
         float targetX = (nativeWidth + s * nativeHeight) / 2f;
         return new float[] {

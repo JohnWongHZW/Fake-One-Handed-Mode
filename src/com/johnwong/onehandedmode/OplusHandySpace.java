@@ -13,8 +13,8 @@ import android.view.Display;
 import android.view.InputEvent;
 import android.view.MotionEvent;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Shared viewport coordinate mapper used by system_server top-swipe adaptation and Oplus input hooks.
@@ -47,7 +47,7 @@ final class OplusHandySpace {
     private final SharedPreferences preferences;
     private final Method applyTransform;
     private final Method getDisplayId;
-    private final List<Runnable> listeners = new ArrayList<>();
+    private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
     private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (p, k) -> {
         if (Protocol.KEY_PERCENT.equals(k) || Protocol.KEY_SIDE.equals(k)) {
             refresh();

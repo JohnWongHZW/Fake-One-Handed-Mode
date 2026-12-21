@@ -49,15 +49,13 @@ import java.util.List;
 import io.github.libxposed.service.XposedService;
 
 /**
- * Redesigned compact, high-contrast UI unifying One-Handed Mode (primary focus) and Lubenwei Mode.
- * Features custom animated pill toggles, 2-column quick control tiles, crisp button states,
- * and clickable engine status guidance.
+ * Compact, high-contrast UI unifying One-Handed Mode and Top Window Mode under a single
+ * consistent green visual theme with adaptive light/dark palettes.
  */
 public final class MainActivity extends Activity implements ModuleApp.ServiceObserver {
     private boolean dark;
     private int bg, cardBg, slotBg, border, divider, ink, sub, muted;
     private int accent, onAccent, accentSoft, accentBorder;
-    private int lbwAccent, lbwOnAccent, lbwSoft, lbwBorder;
     private int danger, dangerSoft, dangerBorder;
     private int warn, warnSoft, warnBorder;
 
@@ -65,8 +63,8 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
     private boolean resumed;
     private boolean bindingUi;
     private boolean draggingSlider;
+    private boolean checkingUpdate;
     private long lastLocalScaleEditAt;
-    private int activeTab = 0;
 
     private volatile boolean sysuiConnected;
     private volatile boolean systemConnected;
@@ -74,9 +72,9 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
     private volatile boolean handReady;
     private volatile boolean freeformCoexist;
     private volatile boolean keyguardHookReady;
-    private volatile boolean lbwActive;
-    private volatile boolean lbwReady;
-    private volatile boolean lbwPendingAudio;
+    private volatile boolean topWindowActive;
+    private volatile boolean topWindowReady;
+    private volatile boolean topWindowPendingAudio;
 
     private String sysuiDiag = "尚未连接到 SystemUI，请在 LSPosed 启用模块并勾选「系统界面 (com.android.systemui)」后重启手机。";
     private String systemDiag = "尚未连接到 system_server，请在 LSPosed 启用模块并勾选「系统框架 (system)」后重启手机。";
@@ -84,9 +82,9 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
     private String systemMsg = "未激活 · 请勾选「系统框架 (system)」并重启";
 
     private View statusDot;
-    private TextView statusText, handStatusLine, lbwStatusLine, scaleBig, sideTag, logView;
+    private TextView statusText, handStatusLine, topWindowStatusLine, scaleBig, sideTag, logView, updatePill;
     private LinearLayout statusPillBox;
-    private Button tabHand, tabLbw, handToggleBtn, leftBtn, rightBtn, customScaleBtn, lbwToggleBtn;
+    private Button tabHand, tabTopWindow, handToggleBtn, leftBtn, rightBtn, customScaleBtn, topWindowToggleBtn;
     private final Button[] presetBtns = new Button[3];
     private final int[] presets = {60, 70, 80};
     private final Button[] holdBtns = new Button[3];
@@ -97,7 +95,7 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
     private SeekBar scaleSlider;
     private PillSwitch swSwipeHold, swPullDown, swSideGestures, swKeepNav, swSettingsBtn;
     private ToggleTile tileMute, tileBright, tileWifi, tileBt, tileLoc, tileKeyguard;
-    private LinearLayout handSection, lbwSection, holdSpeedRow;
+    private LinearLayout handSection, topWindowSection, holdSpeedRow;
     private HandPreviewView handPreview;
 
     private final SharedPreferences.OnSharedPreferenceChangeListener remotePrefListener =
@@ -119,7 +117,7 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
 
-        // Clean neutral slate base + crisp flat bordered cards (no harsh elevation artifacts)
+        // Clean neutral slate base + unified emerald green theme across the entire app
         bg = c(dark ? "#0B0E12" : "#EEF1F5");
         cardBg = c(dark ? "#151A22" : "#FFFFFF");
         slotBg = c(dark ? "#1F2631" : "#EDF1F5");
@@ -133,11 +131,6 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         onAccent = c(dark ? "#04251A" : "#FFFFFF");
         accentSoft = c(dark ? "#123128" : "#E6F7F0");
         accentBorder = c(dark ? "#1E6B4E" : "#9CE0C4");
-
-        lbwAccent = c(dark ? "#9D8BFF" : "#5B43E6");
-        lbwOnAccent = c(dark ? "#180C4A" : "#FFFFFF");
-        lbwSoft = c(dark ? "#231E3D" : "#F0ECFF");
-        lbwBorder = c(dark ? "#5342B3" : "#C5B9FF");
 
         danger = c(dark ? "#FF7B7B" : "#D9383A");
         dangerSoft = c(dark ? "#351A1D" : "#FEECEC");
@@ -169,9 +162,9 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         scroll.addView(page);
 
         handSection = buildOneHandedSection();
-        lbwSection = buildLubenweiSection();
+        topWindowSection = buildTopWindowSection();
         page.addView(handSection);
-        page.addView(lbwSection);
+        page.addView(topWindowSection);
 
         space(page, 10);
         page.addView(buildToolsCard());
@@ -196,7 +189,7 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         ((ModuleApp) getApplication()).addServiceObserver(this);
         reloadUiFromPrefs();
         renderHandToggleButton();
-        renderLbwToggleButton();
+        renderTopWindowToggleButton();
         updateHeaderPill();
         switchTab(0);
     }
@@ -258,6 +251,18 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
 
+        updatePill = label("检查更新", 12, accent);
+        updatePill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        updatePill.setPadding(dp(10), dp(4), dp(10), dp(4));
+        updatePill.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(0x1F000000),
+                box(accentSoft, accentBorder, 999, 1),
+                null));
+        updatePill.setOnClickListener(v -> onCheckUpdates());
+        LinearLayout.LayoutParams updLp = new LinearLayout.LayoutParams(-2, -2);
+        updLp.rightMargin = dp(6);
+        top.addView(updatePill, updLp);
+
         TextView emergency = label("一键恢复", 12, danger);
         emergency.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         emergency.setPadding(dp(10), dp(4), dp(10), dp(4));
@@ -317,18 +322,18 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         bar.setBackground(box(slotBg, border, 14, 1));
         bar.setPadding(dp(3), dp(3), dp(3), dp(3));
         tabHand = tabButton("单手模式", () -> switchTab(0));
-        tabLbw = tabButton("卢本伟模式", () -> switchTab(1));
+        tabTopWindow = tabButton("顶窗模式", () -> switchTab(1));
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(36), 1);
         lp1.rightMargin = dp(3);
         bar.addView(tabHand, lp1);
-        bar.addView(tabLbw, new LinearLayout.LayoutParams(0, dp(36), 1));
+        bar.addView(tabTopWindow, new LinearLayout.LayoutParams(0, dp(36), 1));
         return bar;
     }
 
     private LinearLayout buildOneHandedSection() {
         LinearLayout col = vertical();
 
-        // Card 1: Preview + Core Controls + Scale all visible in first screen
+        // Card 1: Preview + Core Controls + Scale
         LinearLayout hero = card(12);
         LinearLayout top = row();
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -409,7 +414,7 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         col.addView(hero);
         space(col, 8);
 
-        // Card 2: Compact Gestures & Appearance with custom high-contrast pill switches
+        // Card 2: Gestures & Appearance
         LinearLayout gCard = card(12);
         TextView gTitle = label("手势与显示", 13, sub);
         gTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -477,61 +482,46 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         return col;
     }
 
-    private LinearLayout buildLubenweiSection() {
+    private LinearLayout buildTopWindowSection() {
         LinearLayout col = vertical();
 
         LinearLayout hero = card(14);
-        LinearLayout top = row();
-        ImageView avatar = new ImageView(this);
-        avatar.setImageResource(res("portrait", "drawable"));
-        avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        avatar.setBackground(box(lbwSoft, lbwBorder, 12, 1));
-        avatar.setClipToOutline(true);
-        top.addView(avatar, new LinearLayout.LayoutParams(dp(44), dp(44)));
-
-        LinearLayout meta = vertical();
-        meta.setPadding(dp(10), 0, 0, 0);
-        TextView name = label("我卢本伟没有开挂", 17, ink);
-        name.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        meta.addView(name);
-        meta.addView(label("横屏左侧 1/3 投屏 · 右侧纯黑 · 熄屏不退出", 11, sub));
-        top.addView(meta, new LinearLayout.LayoutParams(0, -2, 1));
-        hero.addView(top);
+        hero.addView(label("横屏靠摄像头侧 1/3 投屏 · 右侧纯黑 · 熄屏不退出", 12, sub));
         space(hero, 10);
 
-        hero.addView(new LubenweiPreviewView(this), new LinearLayout.LayoutParams(-1, dp(152)));
+        hero.addView(new TopWindowPreviewView(this), new LinearLayout.LayoutParams(-1, dp(152)));
         space(hero, 12);
 
-        lbwToggleBtn = actionBtn("开启卢本伟模式", this::onClickLbwToggle);
-        hero.addView(lbwToggleBtn, new LinearLayout.LayoutParams(-1, dp(46)));
+        topWindowToggleBtn = actionBtn("开启顶窗模式", this::onClickTopWindowToggle);
+        hero.addView(topWindowToggleBtn, new LinearLayout.LayoutParams(-1, dp(46)));
 
-        lbwStatusLine = label(systemMsg, 11, sub);
-        lbwStatusLine.setPadding(dp(2), dp(6), dp(2), 0);
-        hero.addView(lbwStatusLine);
+        topWindowStatusLine = label(systemMsg, 11, sub);
+        topWindowStatusLine.setPadding(dp(2), dp(6), dp(2), 0);
+        hero.addView(topWindowStatusLine);
         col.addView(hero);
         space(col, 10);
 
-        // 2x3 Interactive Tile Grid: super compact, ultra clear on/off state!
+        // 2x3 Interactive Tile Grid: all 6 toggles default OFF, unified green theme
         LinearLayout envCard = card(14);
         LinearLayout envHead = row();
-        TextView envTitle = label("开启时自动管控", 14, sub);
+        TextView envTitle = label("开启时附加管控", 14, sub);
         envTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         envHead.addView(envTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        envHead.addView(label("退出自动恢复原状", 11, lbwAccent));
+        envHead.addView(label("默认全关 · 退出恢复", 11, accent));
         envCard.addView(envHead);
         space(envCard, 10);
 
-        tileMute = new ToggleTile(this, "媒体静音", "仅静当前通道", lbwAccent, lbwSoft, lbwBorder,
-                on -> updateBoolPref(Protocol.KEY_LBW_MUTE_MEDIA, on, false));
-        tileBright = new ToggleTile(this, "关自动亮度", "切手动防突变", lbwAccent, lbwSoft, lbwBorder,
-                on -> updateBoolPref(Protocol.KEY_LBW_DISABLE_AUTO_BRIGHTNESS, on, false));
-        tileWifi = new ToggleTile(this, "关闭 Wi-Fi", "退出恢复连接", lbwAccent, lbwSoft, lbwBorder,
-                on -> updateBoolPref(Protocol.KEY_LBW_DISABLE_WIFI, on, false));
-        tileBt = new ToggleTile(this, "关闭蓝牙", "退出恢复状态", lbwAccent, lbwSoft, lbwBorder,
-                on -> updateBoolPref(Protocol.KEY_LBW_DISABLE_BLUETOOTH, on, false));
-        tileLoc = new ToggleTile(this, "关闭定位", "退出恢复定位", lbwAccent, lbwSoft, lbwBorder,
-                on -> updateBoolPref(Protocol.KEY_LBW_DISABLE_LOCATION, on, false));
-        tileKeyguard = new ToggleTile(this, "屏蔽锁屏验证", "上滑免密直解", warn, warnSoft, warnBorder,
+        tileMute = new ToggleTile(this, "媒体静音", "仅静当前通道", accent, accentSoft, accentBorder,
+                on -> updateBoolPref(Protocol.KEY_TOP_WINDOW_MUTE_MEDIA, on, false));
+        tileBright = new ToggleTile(this, "关自动亮度", "切手动防突变", accent, accentSoft, accentBorder,
+                on -> updateBoolPref(Protocol.KEY_TOP_WINDOW_DISABLE_AUTO_BRIGHTNESS, on, false));
+        tileWifi = new ToggleTile(this, "关闭 Wi-Fi", "退出恢复连接", accent, accentSoft, accentBorder,
+                on -> updateBoolPref(Protocol.KEY_TOP_WINDOW_DISABLE_WIFI, on, false));
+        tileBt = new ToggleTile(this, "关闭蓝牙", "退出恢复状态", accent, accentSoft, accentBorder,
+                on -> updateBoolPref(Protocol.KEY_TOP_WINDOW_DISABLE_BLUETOOTH, on, false));
+        tileLoc = new ToggleTile(this, "关闭定位", "退出恢复定位", accent, accentSoft, accentBorder,
+                on -> updateBoolPref(Protocol.KEY_TOP_WINDOW_DISABLE_LOCATION, on, false));
+        tileKeyguard = new ToggleTile(this, "屏蔽锁屏验证", "上滑免密直解", accent, accentSoft, accentBorder,
                 this::onToggleKeyguardBypass);
 
         addTilePair(envCard, tileMute, tileBright);
@@ -545,11 +535,10 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
     }
 
     private void switchTab(int index) {
-        activeTab = index;
         handSection.setVisibility(index == 0 ? View.VISIBLE : View.GONE);
-        lbwSection.setVisibility(index == 1 ? View.VISIBLE : View.GONE);
+        topWindowSection.setVisibility(index == 1 ? View.VISIBLE : View.GONE);
         styleTab(tabHand, index == 0, accent, onAccent);
-        styleTab(tabLbw, index == 1, lbwAccent, lbwOnAccent);
+        styleTab(tabTopWindow, index == 1, accent, onAccent);
     }
 
     private void onClickHandToggle() {
@@ -557,13 +546,19 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
             showEngineStatusDialog();
             return;
         }
+        boolean wasTopWindow = topWindowActive;
         ModuleConfig cfg = readConfig();
         Intent req = new Intent().putExtra("op", "hand_toggle").putExtras(cfg.toBundle());
-        ControlBridge.requestSysUi(this, req, this::onSysUiReply);
+        ControlBridge.requestSysUi(this, req, b -> {
+            onSysUiReply(b);
+            if (wasTopWindow) {
+                handler.postDelayed(() -> ControlBridge.requestSystem(this, "status", this::onSystemReply), 250L);
+            }
+        });
     }
 
-    private void onClickLbwToggle() {
-        if (!lbwReady || (!lbwActive && !handReady)) {
+    private void onClickTopWindowToggle() {
+        if (!topWindowReady || (!topWindowActive && !handReady)) {
             showEngineStatusDialog();
             return;
         }
@@ -574,12 +569,12 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
 
     private void onToggleKeyguardBypass(boolean wantEnable) {
         if (!wantEnable) {
-            updateBoolPref(Protocol.KEY_LBW_BYPASS_KEYGUARD, false, false);
+            updateBoolPref(Protocol.KEY_TOP_WINDOW_BYPASS_KEYGUARD, false, false);
             return;
         }
         SharedPreferences local = ((ModuleApp) getApplication()).getLocalPreferences();
-        if (local.getBoolean(Protocol.KEY_LBW_BYPASS_WARNED, false)) {
-            updateBoolPref(Protocol.KEY_LBW_BYPASS_KEYGUARD, true, false);
+        if (local.getBoolean(Protocol.KEY_TOP_WINDOW_BYPASS_WARNED, false)) {
+            updateBoolPref(Protocol.KEY_TOP_WINDOW_BYPASS_KEYGUARD, true, false);
             return;
         }
         bindingUi = true;
@@ -588,19 +583,19 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         new AlertDialog.Builder(this)
                 .setTitle("安全风险提示 · 屏蔽锁屏密码验证")
                 .setMessage(
-                        "开启后，在「卢本伟模式」运行期间，锁屏将临时跳过密码、指纹、人脸及环境信任验证，任何拿到手机的人均可直接上滑解锁。\n\n"
+                        "开启后，在「顶窗模式」运行期间，锁屏将临时跳过密码、指纹、人脸及环境信任验证，任何拿到手机的人均可直接上滑解锁。\n\n"
                                 + "安全边界：\n"
                                 + "• 仅在 SystemUI 内存 Hook 层临时生效，不修改或清除系统锁屏密码；\n"
                                 + "• 关闭模式、连按 3 次音量减或重启手机后立即恢复原锁屏保护；\n"
-                                + "• 本模块无网络权限，不收集任何数据。\n\n"
+                                + "• 本模块不收集任何用户数据，仅在手动点击「检查更新」时请求 GitHub Releases。\n\n"
                                 + "请确认仅在本人可控环境下使用。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("我已知晓风险并开启", (d, w) -> {
-                    local.edit().putBoolean(Protocol.KEY_LBW_BYPASS_WARNED, true).apply();
+                    local.edit().putBoolean(Protocol.KEY_TOP_WINDOW_BYPASS_WARNED, true).apply();
                     bindingUi = true;
                     tileKeyguard.setChecked(true, true);
                     bindingUi = false;
-                    updateBoolPref(Protocol.KEY_LBW_BYPASS_KEYGUARD, true, false);
+                    updateBoolPref(Protocol.KEY_TOP_WINDOW_BYPASS_KEYGUARD, true, false);
                 })
                 .show();
     }
@@ -630,12 +625,12 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
             swKeepNav.setChecked(cfg.keepNavGestures, false);
             swSettingsBtn.setChecked(cfg.showSettingsBtn, false);
 
-            tileMute.setChecked(cfg.lbwMuteMedia, false);
-            tileBright.setChecked(cfg.lbwDisableAutoBrightness, false);
-            tileWifi.setChecked(cfg.lbwDisableWifi, false);
-            tileBt.setChecked(cfg.lbwDisableBluetooth, false);
-            tileLoc.setChecked(cfg.lbwDisableLocation, false);
-            tileKeyguard.setChecked(cfg.lbwBypassKeyguard, false);
+            tileMute.setChecked(cfg.topWindowMuteMedia, false);
+            tileBright.setChecked(cfg.topWindowDisableAutoBrightness, false);
+            tileWifi.setChecked(cfg.topWindowDisableWifi, false);
+            tileBt.setChecked(cfg.topWindowDisableBluetooth, false);
+            tileLoc.setChecked(cfg.topWindowDisableLocation, false);
+            tileKeyguard.setChecked(cfg.topWindowBypassKeyguard, false);
         } finally {
             bindingUi = false;
         }
@@ -737,15 +732,8 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         }
 
         renderHandToggleButton();
-        renderLbwToggleButton();
-        if (lbwActive) {
-            handStatusLine.setText("卢本伟模式运行中 · 开启单手模式前将先退出卢本伟模式");
-        } else {
-            String extra = handReady
-                    ? (freeformCoexist ? " · 小窗/分屏兼容就绪" : " · 原生 WMShell 就绪")
-                    : "";
-            handStatusLine.setText(sysuiMsg + extra);
-        }
+        renderTopWindowToggleButton();
+        updateHandStatusLine();
         updateHeaderPill();
         refreshLogView();
     }
@@ -753,18 +741,30 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
     private void onSystemReply(Bundle b) {
         if (isFinishing() || isDestroyed()) return;
         systemConnected = b.getBoolean("systemConnected");
-        lbwActive = systemConnected && b.getBoolean("active");
-        lbwReady = systemConnected && (b.getBoolean("ready") || lbwActive);
-        lbwPendingAudio = systemConnected && b.getBoolean("pendingAudio");
+        topWindowActive = systemConnected && b.getBoolean("active");
+        topWindowReady = systemConnected && (b.getBoolean("ready") || topWindowActive);
+        topWindowPendingAudio = systemConnected && b.getBoolean("pendingAudio");
         systemMsg = b.getString("message", systemMsg);
         if (b.containsKey("diagnostics")) {
             systemDiag = b.getString("diagnostics") + "\n" + b.getString("runtime", "");
         }
 
-        renderLbwToggleButton();
-        lbwStatusLine.setText(systemMsg);
+        renderTopWindowToggleButton();
+        topWindowStatusLine.setText(systemMsg);
+        updateHandStatusLine();
         updateHeaderPill();
         refreshLogView();
+    }
+
+    private void updateHandStatusLine() {
+        if (topWindowActive) {
+            handStatusLine.setText("顶窗模式运行中 · 点击开启将自动退出顶窗并切入单手");
+        } else {
+            String extra = handReady
+                    ? (freeformCoexist ? " · 小窗/分屏兼容就绪" : " · 原生 WMShell 就绪")
+                    : "";
+            handStatusLine.setText(sysuiMsg + extra);
+        }
     }
 
     private void renderHandToggleButton() {
@@ -780,24 +780,24 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         }
     }
 
-    private void renderLbwToggleButton() {
-        if (lbwActive) {
-            lbwToggleBtn.setText("关闭卢本伟模式并恢复系统设置");
-            styleSolid(lbwToggleBtn, danger, Color.WHITE, 12);
-        } else if (lbwReady && handReady) {
-            lbwToggleBtn.setText("开启卢本伟模式");
-            styleSolid(lbwToggleBtn, lbwAccent, lbwOnAccent, 12);
+    private void renderTopWindowToggleButton() {
+        if (topWindowActive) {
+            topWindowToggleBtn.setText("关闭顶窗模式并恢复原状");
+            styleSolid(topWindowToggleBtn, danger, Color.WHITE, 12);
+        } else if (topWindowReady && handReady) {
+            topWindowToggleBtn.setText("开启顶窗模式");
+            styleSolid(topWindowToggleBtn, accent, onAccent, 12);
         } else {
-            lbwToggleBtn.setText("双引擎未就绪 · 查看启用指引");
-            styleOutlineColored(lbwToggleBtn, sub, slotBg, border, 12);
+            topWindowToggleBtn.setText("双引擎未就绪 · 查看启用指引");
+            styleOutlineColored(topWindowToggleBtn, sub, slotBg, border, 12);
         }
     }
 
     private void updateHeaderPill() {
         if (handActive) {
             setPill("单手运行中", accent, accentSoft, accentBorder, accent);
-        } else if (lbwActive) {
-            setPill("卢本伟运行中", lbwAccent, lbwSoft, lbwBorder, lbwAccent);
+        } else if (topWindowActive) {
+            setPill("顶窗运行中", accent, accentSoft, accentBorder, accent);
         } else if (sysuiConnected && systemConnected) {
             setPill("双引擎就绪", accent, accentSoft, accentBorder, accent);
         } else if (sysuiConnected || systemConnected) {
@@ -824,8 +824,8 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         sb.append("• 配置通道：").append(svc != null ? svc.getFrameworkName() + " API " + svc.getApiVersion() : "签名广播同步").append('\n');
         sb.append("• 小米/一加小窗共存：").append(freeformCoexist ? "已启用" : "待连接").append('\n');
         sb.append("• 锁屏密码屏蔽钩子：").append(keyguardHookReady ? "已就绪" : "待连接").append('\n');
-        if (lbwPendingAudio) {
-            sb.append("\n检测到待恢复的音频/硬件状态，请点击「一键紧急恢复」。");
+        if (topWindowPendingAudio) {
+            sb.append("\n检测到待恢复的音频/硬件状态，请点击「一键恢复」。");
         }
 
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
@@ -881,14 +881,14 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
     }
 
     private void requestAddTile() {
-        String[] items = {"伪单手模式磁贴（一键开关单手模式）", "卢本伟模式磁贴（一键隐蔽横屏与恢复）"};
+        String[] items = {"伪单手模式磁贴（一键开关单手模式）", "顶窗模式磁贴（一键横屏顶窗与恢复）"};
         new AlertDialog.Builder(this)
                 .setTitle("添加快捷设置磁贴")
                 .setItems(items, (d, which) -> {
                     if (which == 0) {
                         requestAddSingleTile(HandTileService.class, "伪单手模式", "ic_tile_hand");
                     } else {
-                        requestAddSingleTile(LubenweiTileService.class, "卢本伟模式", "ic_tile_lubenwei");
+                        requestAddSingleTile(TopWindowTileService.class, "顶窗模式", "ic_tile_top_window");
                     }
                 })
                 .setNegativeButton("取消", null)
@@ -958,8 +958,8 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
                         + "• 底部左/右半区下拉进左/右手模式（兼容隐藏小白条）。\n"
                         + "• 空白侧边上下滑实时无级缩放；向小屏横滑丝滑换手。\n"
                         + "• 双击（或单击）空白区退出；点击悬浮齿轮进入设置。\n\n"
-                        + "四、卢本伟模式\n"
-                        + "靠摄像头侧 1/3 横屏等比投屏、右侧 2/3 纯黑、熄屏不退出。全面复用原生单手管线零黑边，支持小屏四边手势与自动静音/关自动亮度/Wi-Fi/蓝牙/定位及临时屏蔽锁屏验证，退出自动恢复。\n\n"
+                        + "四、顶窗模式\n"
+                        + "横屏时在靠摄像头侧 1/3 区域等比显示完整竖屏界面，右侧 2/3 纯黑防误触，熄屏不退出。支持小屏四边手势与顶部左右下拉控制中心/通知栏，以及按需开启的六项硬件/锁屏附加管控（默认全关，退出自动恢复）。\n\n"
                         + "五、全局应急恢复\n"
                         + "任意模式下 2 秒内连按 3 次音量减即可退出并还原全部状态。\n\n"
                         + "六、外部广播（Tasker / 捷径）\n"
@@ -972,7 +972,7 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
                 .setTitle("使用教程")
                 .setView(sv)
                 .setNegativeButton("关闭", null)
-                .setPositiveButton("一键紧急恢复", (d, w) -> emergencyRestore())
+                .setPositiveButton("一键恢复", (d, w) -> emergencyRestore())
                 .show();
     }
 
@@ -989,9 +989,95 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
                                 + "• Android Open Source Project (Apache-2.0)\n"
                                 + "• libxposed API & Service (Apache-2.0)")
                 .setNegativeButton("关闭", null)
-                .setNeutralButton("参考项目", (d, w) -> openUrl("https://github.com/wushidia/OnehandedMode"))
-                .setPositiveButton("作者 GitHub", (d, w) -> openUrl("https://github.com/JohnWongHZW/Fake-One-Handed-Mode"))
+                .setNeutralButton("检查更新", (d, w) -> onCheckUpdates())
+                .setPositiveButton("项目仓库", (d, w) -> openUrl(Protocol.REPO_URL))
                 .show();
+    }
+
+    private void onCheckUpdates() {
+        if (checkingUpdate) {
+            Toast.makeText(this, "正在检查更新，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        checkingUpdate = true;
+        if (updatePill != null) {
+            updatePill.setText("检测中…");
+            updatePill.setEnabled(false);
+        }
+        UpdateChecker.checkLatest(res -> {
+            checkingUpdate = false;
+            if (isFinishing() || isDestroyed()) return;
+            if (updatePill != null) {
+                updatePill.setText("检查更新");
+                updatePill.setEnabled(true);
+            }
+            showUpdateResultDialog(res);
+        });
+    }
+
+    private void showUpdateResultDialog(UpdateChecker.Result res) {
+        if (!res.ok) {
+            new AlertDialog.Builder(this)
+                    .setTitle("检查更新失败")
+                    .setMessage(res.error)
+                    .setNegativeButton("关闭", null)
+                    .setNeutralButton("重试", (d, w) -> onCheckUpdates())
+                    .setPositiveButton("打开 Releases", (d, w) -> openUrl(res.releaseUrl))
+                    .show();
+            return;
+        }
+        if (res.noReleaseYet) {
+            new AlertDialog.Builder(this)
+                    .setTitle("暂无已发布版本")
+                    .setMessage("GitHub 仓库当前尚未发布 Release。\n当前本地版本：v" + Protocol.VERSION_NAME)
+                    .setNegativeButton("关闭", null)
+                    .setPositiveButton("打开仓库", (d, w) -> openUrl(Protocol.REPO_URL))
+                    .show();
+            return;
+        }
+        if (!res.hasUpdate) {
+            new AlertDialog.Builder(this)
+                    .setTitle("已是最新版本")
+                    .setMessage("当前版本：v" + Protocol.VERSION_NAME
+                            + "\nGitHub 最新版本：v" + res.latestVersion)
+                    .setNegativeButton("确定", null)
+                    .setPositiveButton("查看 Releases", (d, w) -> openUrl(res.releaseUrl))
+                    .show();
+            return;
+        }
+
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(bg);
+        StringBuilder msg = new StringBuilder();
+        msg.append("当前版本：v").append(Protocol.VERSION_NAME)
+                .append("  →  最新版本：v").append(res.latestVersion).append('\n');
+        if (!res.title.isEmpty()) {
+            msg.append("发布标题：").append(res.title).append('\n');
+        }
+        if (!res.apkName.isEmpty()) {
+            msg.append("安装包：").append(res.apkName).append('\n');
+        }
+        if (!res.notes.isEmpty()) {
+            String notes = res.notes.length() > 1600
+                    ? res.notes.substring(0, 1600) + "\n…（完整内容请前往 Release 查看）"
+                    : res.notes;
+            msg.append("\n更新日志：\n").append(notes);
+        }
+        TextView body = label(msg.toString(), 12, ink);
+        body.setPadding(dp(18), dp(12), dp(18), dp(16));
+        sv.addView(body);
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("发现新版本 v" + res.latestVersion)
+                .setView(sv)
+                .setNegativeButton("稍后再说", null);
+        if (!res.apkUrl.isEmpty()) {
+            builder.setNeutralButton("查看 Release", (d, w) -> openUrl(res.releaseUrl))
+                    .setPositiveButton("下载 APK", (d, w) -> openUrl(res.apkUrl));
+        } else {
+            builder.setPositiveButton("前往下载", (d, w) -> openUrl(res.releaseUrl));
+        }
+        builder.show();
     }
 
     private void openUrl(String url) {
@@ -1228,12 +1314,14 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         super.onPause();
     }
 
-    /** Custom high-contrast animated capsule switch (unmistakable ON vs OFF states). */
+    /** Custom high-contrast animated capsule switch (zero allocations in onDraw). */
     private final class PillSwitch extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF trackRect = new RectF();
         private final RectF strokeRect = new RectF();
         private final int activeColor;
+        private final int offTrackColor;
+        private final int offBorderColor;
         private boolean checked;
         private float progress; // 0f = off, 1f = on
         private ValueAnimator anim;
@@ -1242,6 +1330,8 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         PillSwitch(Context ctx, int activeColor) {
             super(ctx);
             this.activeColor = activeColor;
+            this.offTrackColor = c(dark ? "#313B49" : "#CBD5E1");
+            this.offBorderColor = c(dark ? "#475569" : "#AEBAC8");
             setClickable(true);
             setOnClickListener(v -> toggle());
         }
@@ -1293,23 +1383,20 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
             if (w <= 0 || h <= 0) return;
             float r = h / 2f;
 
-            int offTrack = c(dark ? "#313B49" : "#CBD5E1");
-            int trackColor = blend(offTrack, activeColor, progress);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(trackColor);
+            paint.setColor(blend(offTrackColor, activeColor, progress));
             trackRect.set(0, 0, w, h);
             canvas.drawRoundRect(trackRect, r, r, paint);
 
             if (progress < 0.99f) {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(dpf(1));
-                paint.setColor(blend(c(dark ? "#475569" : "#AEBAC8"), activeColor, progress));
+                paint.setColor(blend(offBorderColor, activeColor, progress));
                 float inset = dpf(0.5f);
                 strokeRect.set(inset, inset, w - inset, h - inset);
                 canvas.drawRoundRect(strokeRect, r, r, paint);
             }
 
-            // Crisp white knob with soft elevation shadow
             float pad = dpf(3);
             float thumbR = (h - pad * 2f) / 2f;
             float cx = pad + thumbR + progress * (w - 2f * (pad + thumbR));
@@ -1323,9 +1410,10 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         }
     }
 
-    /** Interactive 2-column control tile for Lubenwei environment toggles. */
+    /** Interactive 2-column control tile for Top Window optional controls. */
     private final class ToggleTile extends LinearLayout {
         private final int onFg, onBg, onStroke;
+        private final GradientDrawable bgDrawable;
         private final TextView titleView, subView, stateBadge;
         private final PillSwitch miniSwitch;
         private boolean checked;
@@ -1336,6 +1424,8 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
             this.onFg = onFg;
             this.onBg = onBg;
             this.onStroke = onStroke;
+            this.bgDrawable = box(slotBg, border, 13, 1);
+            setBackground(bgDrawable);
             setOrientation(VERTICAL);
             setPadding(dp(11), dp(10), dp(11), dp(10));
 
@@ -1373,7 +1463,8 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
         }
 
         private void applyStyle() {
-            setBackground(box(checked ? onBg : slotBg, checked ? onStroke : border, 13, 1));
+            bgDrawable.setColor(checked ? onBg : slotBg);
+            bgDrawable.setStroke(dp(1), checked ? onStroke : border);
             titleView.setTextColor(checked ? onFg : ink);
             stateBadge.setText(checked ? "开" : "关");
             stateBadge.setTextColor(checked ? onFg : muted);
@@ -1383,6 +1474,11 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
     private final class HandPreviewView extends View {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF tmpRect = new RectF();
+        private final int bezelColor = c(dark ? "#374151" : "#1F2937");
+        private final int screenFill = c("#FAFCFB");
+        private final int cardGreen = c("#5ECBA0");
+        private final int rowFill = c("#DDE5EC");
+        private final int pillFill = c("#64748B");
         private LinearGradient blurShader;
         private float blurW;
         private float blurH;
@@ -1417,8 +1513,7 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
             float x = (getWidth() - w) / 2f;
             float y = pad;
 
-            // Sleek matte bezel
-            rect(canvas, x - dpf(2.5f), y - dpf(2.5f), x + w + dpf(2.5f), y + h + dpf(2.5f), dpf(14), c(dark ? "#374151" : "#1F2937"));
+            rect(canvas, x - dpf(2.5f), y - dpf(2.5f), x + w + dpf(2.5f), y + h + dpf(2.5f), dpf(14), bezelColor);
             if (bgStyle == Protocol.BG_BLUR_WALLPAPER) {
                 if (blurShader == null || Math.abs(blurW - w) > 0.5f || Math.abs(blurH - h) > 0.5f) {
                     blurShader = new LinearGradient(x, y, x + w, y + h,
@@ -1434,7 +1529,6 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
                 rect(canvas, x, y, x + w, y + h, dpf(11.5f), 0xFF0B0E12);
             }
 
-            // Subtle punch-hole camera dot
             p.setColor(0x66FFFFFF);
             canvas.drawCircle(x + w / 2f, y + dpf(5.5f), dpf(1.6f), p);
 
@@ -1443,27 +1537,35 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
             float ch = h * s;
             float cx = left ? x : x + w - cw;
             float cy = y + h - ch;
-            rect(canvas, cx, cy, cx + cw, cy + ch, dpf(11) * s, c("#FAFCFB"));
+            rect(canvas, cx, cy, cx + cw, cy + ch, dpf(11) * s, screenFill);
 
             float inset = dpf(4) * s;
-            rect(canvas, cx + inset, cy + dpf(9) * s, cx + cw - inset, cy + dpf(24) * s, dpf(4.5f) * s, c("#5ECBA0"));
+            rect(canvas, cx + inset, cy + dpf(9) * s, cx + cw - inset, cy + dpf(24) * s, dpf(4.5f) * s, cardGreen);
             float d = getResources().getDisplayMetrics().density;
             for (int j = 0; j < 4; j++) {
                 float top = cy + (31 + j * 10) * s * d;
                 if (top + 4 * s * d < cy + ch - dpf(6) * s) {
-                    rect(canvas, cx + inset, top, cx + cw - inset, top + 3.8f * s * d, dpf(2), c("#DDE5EC"));
+                    rect(canvas, cx + inset, top, cx + cw - inset, top + 3.8f * s * d, dpf(2), rowFill);
                 }
             }
             float pillW = cw * 0.36f;
-            rect(canvas, cx + (cw - pillW) / 2f, cy + ch - dpf(4) * s, cx + (cw + pillW) / 2f, cy + ch - dpf(2.2f) * s, dpf(1), c("#64748B"));
+            rect(canvas, cx + (cw - pillW) / 2f, cy + ch - dpf(4) * s, cx + (cw + pillW) / 2f, cy + ch - dpf(2.2f) * s, dpf(1), pillFill);
         }
     }
 
-    private final class LubenweiPreviewView extends View {
+    private final class TopWindowPreviewView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF tmpRect = new RectF();
+        private final int bezelColor = c(dark ? "#374151" : "#1E2530");
+        private final int screenFill = c("#FAFCFB");
+        private final int statusGreen = c("#BFEAD8");
+        private final int cardGreen = c("#5ECBA0");
+        private final int rowFill = c("#DDE5EC");
+        private final int pillFill = c("#64748B");
+        private final int titleLight = c("#E2E8F0");
+        private final int subLight = c("#94A3B8");
 
-        LubenweiPreviewView(Context c) { super(c); }
+        TopWindowPreviewView(Context c) { super(c); }
 
         private void rect(Canvas c, float x, float y, float w, float h, float rad, int color) {
             paint.setColor(color);
@@ -1481,14 +1583,12 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
             float x = (getWidth() - pw) / 2f;
             float y = (getHeight() - ph) / 2f;
 
-            // Outer sleek phone chassis bezel
-            rect(c, x, y, pw, ph, dpf(18), c(dark ? "#374151" : "#1E2530"));
+            rect(c, x, y, pw, ph, dpf(18), bezelColor);
             float bezel = dpf(4.5f);
             float sx = x + bezel;
             float sy = y + bezel;
             float sw = pw - bezel * 2f;
             float sh = ph - bezel * 2f;
-            // Full OLED black screen background
             rect(c, sx, sy, sw, sh, dpf(14), Color.BLACK);
 
             // Camera-side (left 1/3) proportional portrait viewport matching actual rotation geometry
@@ -1497,20 +1597,19 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
             float cw = Math.min(sw / 3f - pad, ch * (1200f / 2608f));
             float cx = sx + pad;
             float cy = sy + pad;
-            rect(c, cx, cy, cw, ch, dpf(10), c("#F6F4FF"));
+            rect(c, cx, cy, cw, ch, dpf(10), screenFill);
 
-            // Mini status bar & app card inside camera-side viewport
             float inPad = dpf(4f);
-            rect(c, cx + inPad, cy + dpf(6), cw - inPad * 2f, dpf(3.2f), dpf(1.6f), c("#C7BEF5"));
-            rect(c, cx + inPad, cy + dpf(12.5f), cw - inPad * 2f, dpf(17), dpf(4.5f), c("#8F7BF5"));
+            rect(c, cx + inPad, cy + dpf(6), cw - inPad * 2f, dpf(3.2f), dpf(1.6f), statusGreen);
+            rect(c, cx + inPad, cy + dpf(12.5f), cw - inPad * 2f, dpf(17), dpf(4.5f), cardGreen);
             for (int j = 0; j < 4; j++) {
                 float rowY = cy + dpf(34.5f + j * 11f);
                 if (rowY + dpf(5.5f) < cy + ch - dpf(9)) {
-                    rect(c, cx + inPad, rowY, cw - inPad * 2f, dpf(5.5f), dpf(2.2f), c("#DCD5F9"));
+                    rect(c, cx + inPad, rowY, cw - inPad * 2f, dpf(5.5f), dpf(2.2f), rowFill);
                 }
             }
             float pillW = cw * 0.38f;
-            rect(c, cx + (cw - pillW) / 2f, cy + ch - dpf(4.8f), pillW, dpf(1.8f), dpf(1), c("#7C749E"));
+            rect(c, cx + (cw - pillW) / 2f, cy + ch - dpf(4.8f), pillW, dpf(1.8f), dpf(1), pillFill);
 
             // Front punch-hole camera positioned on the LEFT (camera-side) edge, vertical center
             float camX = sx + dpf(6.2f);
@@ -1520,19 +1619,18 @@ public final class MainActivity extends Activity implements ModuleApp.ServiceObs
             paint.setColor(0x8864748B);
             c.drawCircle(camX, camY, dpf(1.5f), paint);
 
-            // Subtle divider line at 1/3 boundary
-            paint.setColor(0x33A78BFA);
+            // Subtle emerald green divider line at 1/3 boundary
+            paint.setColor(0x402DD49F);
             c.drawRect(sx + sw / 3f, sy + dpf(10), sx + sw / 3f + dpf(1), sy + sh - dpf(10), paint);
 
-            // Clear annotation in the right 2/3 pure-black area
             float rightCenterX = sx + sw * 0.67f;
-            paint.setColor(c("#E2E8F0"));
+            paint.setColor(titleLight);
             paint.setTextSize(dpf(12.5f));
             paint.setTypeface(Typeface.DEFAULT_BOLD);
             paint.setTextAlign(Paint.Align.CENTER);
-            c.drawText("右侧 2/3 纯黑隐蔽", rightCenterX, sy + sh * 0.45f, paint);
+            c.drawText("右侧 2/3 纯黑防误触", rightCenterX, sy + sh * 0.45f, paint);
 
-            paint.setColor(c("#94A3B8"));
+            paint.setColor(subLight);
             paint.setTextSize(dpf(10.5f));
             paint.setTypeface(Typeface.DEFAULT);
             c.drawText("靠摄像头侧 1/3 等比投屏", rightCenterX, sy + sh * 0.64f, paint);

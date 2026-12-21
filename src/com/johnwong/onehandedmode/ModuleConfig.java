@@ -8,7 +8,7 @@ import android.provider.Settings;
 import java.util.Map;
 import java.util.UUID;
 
-/** Unified configuration model for both One-Handed Mode and Lubenwei Mode. */
+/** Unified configuration model for both One-Handed Mode and Top Window Mode. */
 public final class ModuleConfig {
     public final int percent;
     public final boolean left;
@@ -24,19 +24,19 @@ public final class ModuleConfig {
     public final boolean keepNavGestures;
     public final int bgStyle;
 
-    public final boolean lbwMuteMedia;
-    public final boolean lbwDisableAutoBrightness;
-    public final boolean lbwDisableWifi;
-    public final boolean lbwDisableBluetooth;
-    public final boolean lbwDisableLocation;
-    public final boolean lbwBypassKeyguard;
+    public final boolean topWindowMuteMedia;
+    public final boolean topWindowDisableAutoBrightness;
+    public final boolean topWindowDisableWifi;
+    public final boolean topWindowDisableBluetooth;
+    public final boolean topWindowDisableLocation;
+    public final boolean topWindowBypassKeyguard;
 
     private ModuleConfig(
             int percent, boolean left, String scaleChangeId, int scaleChangeBoot, long scaleChangeTime,
             boolean gestureSwipeHold, int swipeHoldMs, boolean gesturePullDown, boolean sideGestures,
             boolean exitDoubleTap, boolean showSettingsBtn, boolean keepNavGestures, int bgStyle,
-            boolean lbwMuteMedia, boolean lbwDisableAutoBrightness, boolean lbwDisableWifi,
-            boolean lbwDisableBluetooth, boolean lbwDisableLocation, boolean lbwBypassKeyguard) {
+            boolean topWindowMuteMedia, boolean topWindowDisableAutoBrightness, boolean topWindowDisableWifi,
+            boolean topWindowDisableBluetooth, boolean topWindowDisableLocation, boolean topWindowBypassKeyguard) {
         this.percent = Geometry.clampPercent(percent);
         this.left = left;
         this.scaleChangeId = scaleChangeId == null ? "" : scaleChangeId;
@@ -51,12 +51,20 @@ public final class ModuleConfig {
         this.keepNavGestures = keepNavGestures;
         this.bgStyle = (bgStyle == Protocol.BG_BLUR_WALLPAPER)
                 ? Protocol.BG_BLUR_WALLPAPER : Protocol.BG_BLACK;
-        this.lbwMuteMedia = lbwMuteMedia;
-        this.lbwDisableAutoBrightness = lbwDisableAutoBrightness;
-        this.lbwDisableWifi = lbwDisableWifi;
-        this.lbwDisableBluetooth = lbwDisableBluetooth;
-        this.lbwDisableLocation = lbwDisableLocation;
-        this.lbwBypassKeyguard = lbwBypassKeyguard;
+        this.topWindowMuteMedia = topWindowMuteMedia;
+        this.topWindowDisableAutoBrightness = topWindowDisableAutoBrightness;
+        this.topWindowDisableWifi = topWindowDisableWifi;
+        this.topWindowDisableBluetooth = topWindowDisableBluetooth;
+        this.topWindowDisableLocation = topWindowDisableLocation;
+        this.topWindowBypassKeyguard = topWindowBypassKeyguard;
+    }
+
+    public boolean hasAnyTopWindowHardwareGuard() {
+        return topWindowMuteMedia
+                || topWindowDisableAutoBrightness
+                || topWindowDisableWifi
+                || topWindowDisableBluetooth
+                || topWindowDisableLocation;
     }
 
     public ScaleMemory.Selection toScaleSelection() {
@@ -67,11 +75,12 @@ public final class ModuleConfig {
     }
 
     public static ModuleConfig defaults() {
+        boolean guardDef = Protocol.DEFAULT_TOP_WINDOW_GUARD;
         return new ModuleConfig(
                 Protocol.DEFAULT_PERCENT, false, "", -1, 0L,
                 true, Protocol.DEFAULT_HOLD_MS, true, true,
                 true, true, true, Protocol.BG_BLACK,
-                true, true, true, true, true, false);
+                guardDef, guardDef, guardDef, guardDef, guardDef, guardDef);
     }
 
     public static ModuleConfig fromPreferences(SharedPreferences prefs) {
@@ -82,6 +91,7 @@ public final class ModuleConfig {
         } catch (Throwable ignored) {
             return defaults();
         }
+        boolean guardDef = Protocol.DEFAULT_TOP_WINDOW_GUARD;
         return new ModuleConfig(
                 intOf(map, Protocol.KEY_PERCENT, Protocol.DEFAULT_PERCENT),
                 "left".equals(strOf(map, Protocol.KEY_SIDE, "right")),
@@ -96,12 +106,12 @@ public final class ModuleConfig {
                 boolOf(map, Protocol.KEY_SHOW_SETTINGS_BTN, true),
                 boolOf(map, Protocol.KEY_KEEP_NAV_GESTURES, true),
                 intOf(map, Protocol.KEY_BG_STYLE, Protocol.BG_BLACK),
-                boolOf(map, Protocol.KEY_LBW_MUTE_MEDIA, true),
-                boolOf(map, Protocol.KEY_LBW_DISABLE_AUTO_BRIGHTNESS, true),
-                boolOf(map, Protocol.KEY_LBW_DISABLE_WIFI, true),
-                boolOf(map, Protocol.KEY_LBW_DISABLE_BLUETOOTH, true),
-                boolOf(map, Protocol.KEY_LBW_DISABLE_LOCATION, true),
-                boolOf(map, Protocol.KEY_LBW_BYPASS_KEYGUARD, false));
+                boolOf(map, Protocol.KEY_TOP_WINDOW_MUTE_MEDIA, guardDef),
+                boolOf(map, Protocol.KEY_TOP_WINDOW_DISABLE_AUTO_BRIGHTNESS, guardDef),
+                boolOf(map, Protocol.KEY_TOP_WINDOW_DISABLE_WIFI, guardDef),
+                boolOf(map, Protocol.KEY_TOP_WINDOW_DISABLE_BLUETOOTH, guardDef),
+                boolOf(map, Protocol.KEY_TOP_WINDOW_DISABLE_LOCATION, guardDef),
+                boolOf(map, Protocol.KEY_TOP_WINDOW_BYPASS_KEYGUARD, guardDef));
     }
 
     public static ModuleConfig fromBundle(Bundle b, ModuleConfig fallback) {
@@ -120,12 +130,12 @@ public final class ModuleConfig {
                 b.getBoolean(Protocol.KEY_SHOW_SETTINGS_BTN, fallback.showSettingsBtn),
                 b.getBoolean(Protocol.KEY_KEEP_NAV_GESTURES, fallback.keepNavGestures),
                 b.getInt(Protocol.KEY_BG_STYLE, fallback.bgStyle),
-                b.getBoolean(Protocol.KEY_LBW_MUTE_MEDIA, fallback.lbwMuteMedia),
-                b.getBoolean(Protocol.KEY_LBW_DISABLE_AUTO_BRIGHTNESS, fallback.lbwDisableAutoBrightness),
-                b.getBoolean(Protocol.KEY_LBW_DISABLE_WIFI, fallback.lbwDisableWifi),
-                b.getBoolean(Protocol.KEY_LBW_DISABLE_BLUETOOTH, fallback.lbwDisableBluetooth),
-                b.getBoolean(Protocol.KEY_LBW_DISABLE_LOCATION, fallback.lbwDisableLocation),
-                b.getBoolean(Protocol.KEY_LBW_BYPASS_KEYGUARD, fallback.lbwBypassKeyguard));
+                b.getBoolean(Protocol.KEY_TOP_WINDOW_MUTE_MEDIA, fallback.topWindowMuteMedia),
+                b.getBoolean(Protocol.KEY_TOP_WINDOW_DISABLE_AUTO_BRIGHTNESS, fallback.topWindowDisableAutoBrightness),
+                b.getBoolean(Protocol.KEY_TOP_WINDOW_DISABLE_WIFI, fallback.topWindowDisableWifi),
+                b.getBoolean(Protocol.KEY_TOP_WINDOW_DISABLE_BLUETOOTH, fallback.topWindowDisableBluetooth),
+                b.getBoolean(Protocol.KEY_TOP_WINDOW_DISABLE_LOCATION, fallback.topWindowDisableLocation),
+                b.getBoolean(Protocol.KEY_TOP_WINDOW_BYPASS_KEYGUARD, fallback.topWindowBypassKeyguard));
     }
 
     public Bundle toBundle() {
@@ -143,12 +153,12 @@ public final class ModuleConfig {
         b.putBoolean(Protocol.KEY_SHOW_SETTINGS_BTN, showSettingsBtn);
         b.putBoolean(Protocol.KEY_KEEP_NAV_GESTURES, keepNavGestures);
         b.putInt(Protocol.KEY_BG_STYLE, bgStyle);
-        b.putBoolean(Protocol.KEY_LBW_MUTE_MEDIA, lbwMuteMedia);
-        b.putBoolean(Protocol.KEY_LBW_DISABLE_AUTO_BRIGHTNESS, lbwDisableAutoBrightness);
-        b.putBoolean(Protocol.KEY_LBW_DISABLE_WIFI, lbwDisableWifi);
-        b.putBoolean(Protocol.KEY_LBW_DISABLE_BLUETOOTH, lbwDisableBluetooth);
-        b.putBoolean(Protocol.KEY_LBW_DISABLE_LOCATION, lbwDisableLocation);
-        b.putBoolean(Protocol.KEY_LBW_BYPASS_KEYGUARD, lbwBypassKeyguard);
+        b.putBoolean(Protocol.KEY_TOP_WINDOW_MUTE_MEDIA, topWindowMuteMedia);
+        b.putBoolean(Protocol.KEY_TOP_WINDOW_DISABLE_AUTO_BRIGHTNESS, topWindowDisableAutoBrightness);
+        b.putBoolean(Protocol.KEY_TOP_WINDOW_DISABLE_WIFI, topWindowDisableWifi);
+        b.putBoolean(Protocol.KEY_TOP_WINDOW_DISABLE_BLUETOOTH, topWindowDisableBluetooth);
+        b.putBoolean(Protocol.KEY_TOP_WINDOW_DISABLE_LOCATION, topWindowDisableLocation);
+        b.putBoolean(Protocol.KEY_TOP_WINDOW_BYPASS_KEYGUARD, topWindowBypassKeyguard);
         return b;
     }
 

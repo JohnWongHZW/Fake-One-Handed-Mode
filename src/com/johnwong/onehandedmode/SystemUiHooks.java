@@ -19,23 +19,23 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import io.github.libxposed.api.XposedModule;
 
 /**
  * Installs all SystemUI hooks: native WMShell OneHandedController adaptation (shared by both
- * One-Handed Mode and Lubenwei Mode), RootDisplayAreaOrganizer background parent, navigation bar
- * scaling, multitasking coexistence, and Lubenwei keyguard bypass hook.
+ * One-Handed Mode and Top Window Mode), RootDisplayAreaOrganizer background parent, navigation bar
+ * scaling, multitasking coexistence, and temporary keyguard bypass hook.
  */
 final class SystemUiHooks {
     private static final class AnimationSurface {
-        final SurfaceControl leash;
-        final float offsetBias;
-
-        AnimationSurface(SurfaceControl leash, float offsetBias) {
-            this.leash = leash;
-            this.offsetBias = offsetBias;
-        }
+        SurfaceControl leash;
+        float offsetBias;
     }
+
+    private static final int ROOT_NORMAL = 0;
+    private static final int ROOT_SKIP_NAV = 1;
+    private static final int ROOT_SHADE = 2;
 
     static final ThreadLocal<Boolean> BYPASS_SET_POSITION_HOOK = new ThreadLocal<>();
 
@@ -43,6 +43,7 @@ final class SystemUiHooks {
     private static volatile boolean freeformCoexistEnabled;
     private static volatile SurfaceControl screenshotBackgroundParent;
     private static volatile HandyRuntime runtime;
+    private static final ConcurrentHashMap<Class<?>, Integer> ROOT_VIEW_KIND = new ConcurrentHashMap<>();
 
     private SystemUiHooks() {}
 
@@ -120,8 +121,8 @@ final class SystemUiHooks {
             module.hook(stopOneHanded).intercept(chain -> {
                 HandyRuntime rt = runtime;
                 if (rt == null) return chain.proceed();
-                // During Lubenwei Mode, block ALL implicit exits (screen-off, lockscreen, app switch, blank tap, IME)
-                if (rt.isLubenweiSession() && !rt.isLubenweiExitAllowed()) {
+                // During Top Window Mode, block ALL implicit exits (screen-off, lockscreen, app switch, blank tap, IME)
+                if (rt.isTopWindowSession() && !rt.isTopWindowExitAllowed()) {
                     return null;
                 }
                 int reason = (Integer) chain.getArg(0);
@@ -160,7 +161,7 @@ final class SystemUiHooks {
                 return chain.proceed();
             });
 
-            // Keep native OneHandedTouchHandler from misinterpreting Lubenwei viewport touches as outside-area exits
+            // Keep native OneHandedTouchHandler from misinterpreting Top Window viewport touches as outside-area exits
             try {
                 Class<?> touchHandlerClass = Class.forName(prefix + "OneHandedTouchHandler", false, loader);
                 Method onMotionEvent = Reflect.findMethodOrNull(touchHandlerClass, "onMotionEvent", MotionEvent.class);
@@ -168,7 +169,7 @@ final class SystemUiHooks {
                     module.deoptimize(onMotionEvent);
                     module.hook(onMotionEvent).intercept(chain -> {
                         HandyRuntime rt = runtime;
-                        if (rt != null && rt.isLubenweiSession()) {
+                        if (rt != null && rt.isTopWindowSession()) {
                             return Boolean.TRUE;
                         }
                         return chain.proceed();
@@ -179,18 +180,18 @@ final class SystemUiHooks {
             }
 
             // Transform raw coordinates for all SurfaceFlinger-transformed SystemUI root windows
-            // during both Lubenwei Mode (90-deg rotated left 1/3) and One-Handed Mode (proportional shrink),
+            // during both Top Window Mode (90-deg rotated left 1/3) and One-Handed Mode (proportional shrink),
             // so StatusBar / NotificationShade / ControlCenter pull-down side detection (left=Shade vs
             // right=Control Center), drag distance, panel switching, sliders, swipe-up dismiss, and
-            // lockscreen unlock behave 1:1 identically to full screen at every scale (40%-85% & Lubenwei).
+            // lockscreen unlock behave 1:1 identically to full screen at every scale.
             try {
                 Method dispatchPointer = View.class.getDeclaredMethod("dispatchPointerEvent", MotionEvent.class);
                 module.hook(dispatchPointer).intercept(chain -> {
                     HandyRuntime rt = runtime;
                     if (rt == null) return chain.proceed();
-                    boolean lbw = rt.isLubenweiSession();
-                    boolean oh = !lbw && rt.isOneHandedActive();
-                    if (!lbw && !oh) {
+                    boolean topWin = rt.isTopWindowSession();
+                    boolean oh = !topWin && rt.isOneHandedActive();
+                    if (!topWin && !oh) {
                         return chain.proceed();
                     }
                     Object target = chain.getThisObject();
@@ -204,21 +205,21 @@ final class SystemUiHooks {
                     if (parent == null || parent instanceof View) {
                         return chain.proceed();
                     }
-                    if (oh && rt.isSurroundRootView(v)) {
+                    if (rt.isSurroundRootView(v)) {
                         return chain.proceed();
                     }
-                    String clsName = v.getClass().getName();
-                    if (clsName.contains("NavigationBar")) {
+                    int kind = classifyRootView(v.getClass());
+                    if (kind == ROOT_SKIP_NAV) {
                         return chain.proceed();
                     }
                     MotionEvent orig = (MotionEvent) evObj;
-                    if (clsName.contains("NotificationShade") || clsName.contains("ControlCenter")) {
+                    if (kind == ROOT_SHADE && orig.getActionMasked() == MotionEvent.ACTION_DOWN) {
                         rt.noteShadeWindowEvent(orig);
                     }
                     MotionEvent mapped = MotionEvent.obtain(orig);
                     try {
-                        boolean transformed = lbw
-                                ? rt.mapLubenweiWindowMotionEvent(mapped)
+                        boolean transformed = topWin
+                                ? rt.mapTopWindowWindowMotionEvent(mapped)
                                 : rt.mapOneHandedWindowMotionEvent(mapped);
                         if (transformed) {
                             return chain.proceed(new Object[] {mapped});
@@ -228,7 +229,7 @@ final class SystemUiHooks {
                         mapped.recycle();
                     }
                 });
-                Diagnostics.add("SystemUI 窗口原生触控坐标映射已安装（单手 + 卢本伟双模式）");
+                Diagnostics.add("SystemUI 窗口原生触控坐标映射已安装（单手 + 顶窗双模式）");
             } catch (Throwable t) {
                 Diagnostics.add("SystemUI 窗口坐标映射安装失败: " + Diagnostics.concise(t));
             }
@@ -241,7 +242,7 @@ final class SystemUiHooks {
             Class<?> animatorClass = Class.forName(
                     prefix + "OneHandedAnimationController$OneHandedTransitionAnimator", false, loader);
             Field leashField = Reflect.findField(animatorClass, "mLeash");
-            ThreadLocal<AnimationSurface> currentSurface = new ThreadLocal<>();
+            ThreadLocal<AnimationSurface> currentSurface = ThreadLocal.withInitial(AnimationSurface::new);
 
             hookAnimatorMethod(module, animatorClass, "onAnimationUpdate", ValueAnimator.class, leashField, currentSurface, 0.5f);
             hookAnimatorMethod(module, animatorClass, "onAnimationStart", Animator.class, leashField, currentSurface, 0f);
@@ -250,19 +251,23 @@ final class SystemUiHooks {
             Method setPosition = SurfaceControl.Transaction.class.getDeclaredMethod(
                     "setPosition", SurfaceControl.class, float.class, float.class);
             module.hook(setPosition).intercept(chain -> {
+                AnimationSurface surface = currentSurface.get();
+                SurfaceControl activeLeash = surface.leash;
+                if (activeLeash == null || activeLeash != chain.getArg(0)) {
+                    return chain.proceed();
+                }
                 if (Boolean.TRUE.equals(BYPASS_SET_POSITION_HOOK.get())) {
                     return chain.proceed();
                 }
-                AnimationSurface surface = currentSurface.get();
                 HandyRuntime rt = runtime;
-                if (surface == null || rt == null || surface.leash != chain.getArg(0)) {
+                if (rt == null) {
                     return chain.proceed();
                 }
                 PointF pos = rt.transform(
                         (SurfaceControl.Transaction) chain.getThisObject(),
-                        surface.leash,
+                        activeLeash,
                         (Float) chain.getArg(2) - surface.offsetBias);
-                return chain.proceed(new Object[] {surface.leash, pos.x, pos.y});
+                return chain.proceed(new Object[] {activeLeash, pos.x, pos.y});
             });
 
             Class<?> organizerClass = Class.forName(prefix + "OneHandedDisplayAreaOrganizer", false, loader);
@@ -271,8 +276,8 @@ final class SystemUiHooks {
                     "setMatrix", SurfaceControl.class, float.class, float.class, float.class, float.class);
             module.hook(resetWindowsOffset).intercept(chain -> {
                 HandyRuntime rt = runtime;
-                if (rt != null && rt.isLubenweiSession() && !rt.isLubenweiExitAllowed()) {
-                    rt.reassertLubenweiGeometry();
+                if (rt != null && rt.isTopWindowSession() && !rt.isTopWindowExitAllowed()) {
+                    rt.reassertTopWindowGeometry();
                     return null;
                 }
                 Object res = chain.proceed();
@@ -316,11 +321,27 @@ final class SystemUiHooks {
             }
 
             KeyguardBypassHook.install(module, loader);
-            Diagnostics.add("SystemUI 核心单手与卢本伟统一引擎 Hook 全部安装完成");
+            Diagnostics.add("SystemUI 核心单手与顶窗统一引擎 Hook 全部安装完成");
         } catch (Throwable t) {
             Diagnostics.add("SystemUI Hook 安装失败: " + Diagnostics.concise(t));
             module.log(Log.ERROR, "伪单手模式", "SystemUI hook setup failed", t);
         }
+    }
+
+    private static int classifyRootView(Class<?> cls) {
+        Integer cached = ROOT_VIEW_KIND.get(cls);
+        if (cached != null) return cached;
+        String name = cls.getName();
+        int kind;
+        if (name.contains("NavigationBar")) {
+            kind = ROOT_SKIP_NAV;
+        } else if (name.contains("NotificationShade") || name.contains("ControlCenter")) {
+            kind = ROOT_SHADE;
+        } else {
+            kind = ROOT_NORMAL;
+        }
+        ROOT_VIEW_KIND.putIfAbsent(cls, kind);
+        return kind;
     }
 
     private static void hookAnimatorMethod(
@@ -334,12 +355,16 @@ final class SystemUiHooks {
         Method m = animatorClass.getDeclaredMethod(name, paramType);
         module.deoptimize(m);
         module.hook(m).intercept(chain -> {
-            SurfaceControl leash = (SurfaceControl) leashField.get(chain.getThisObject());
-            currentSurface.set(new AnimationSurface(leash, bias));
+            AnimationSurface slot = currentSurface.get();
+            SurfaceControl prevLeash = slot.leash;
+            float prevBias = slot.offsetBias;
+            slot.leash = (SurfaceControl) leashField.get(chain.getThisObject());
+            slot.offsetBias = bias;
             try {
                 return chain.proceed();
             } finally {
-                currentSurface.remove();
+                slot.leash = prevLeash;
+                slot.offsetBias = prevBias;
             }
         });
     }

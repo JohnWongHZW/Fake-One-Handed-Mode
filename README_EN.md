@@ -4,7 +4,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-A **libxposed API 102** module for Android 13–17 that brings back the classic **full-screen proportional shrink One-Handed Mode**, alongside the author's custom **Lubenwei Mode**. Both run on Android's native WMShell display area pipeline, scaling apps, launcher, wallpaper, status bar, Control Center, Recents, and IME together.
+A **libxposed API 102** module for Android 13–17 that brings back the classic **full-screen proportional shrink One-Handed Mode**, alongside a camera-side left-1/3 landscape **Top Window Mode**. Both run on Android's native WMShell display area pipeline, scaling apps, launcher, wallpaper, status bar, Control Center, Recents, and IME together.
 
 > Author: [流浪本子商人 (JohnWongHZW)](https://github.com/JohnWongHZW) · Package: `com.johnwong.onehandedmode` · License: **GNU GPL v3.0**
 >
@@ -30,21 +30,19 @@ A **libxposed API 102** module for Android 13–17 that brings back the classic 
   - Choose between **Pure OLED Black** and **Hardware-Blurred Wallpaper** backgrounds, with an optional floating Settings button.
   - Compatible with Xiaomi HyperOS freeform/split-screen and OnePlus/ColorOS freeform/Smart Sidebar.
 
-### Lubenwei Mode
-
-> "我卢本伟没有开挂"
+### Top Window Mode
 
 - **Camera-Side Left 1/3 Landscape View**: While holding the phone horizontally (front camera on the left), displays the full portrait interface upright in the left 1/3 of the screen while keeping the right 2/3 pure black with automatic touch shielding. Stays active across screen-off/lock and ignores blank-area taps.
 - **Compact-Phone Touch Experience**: Supports finger-tracking Notification Shade / Control Center pull-down from the shrunk top edge, left/right inward Back swipes, bottom swipe-up for Home, swipe-up and hold for Recents, panel sliders, and swipe-up dismiss.
-- **Environment Controls & Automatic Restore** (all independently configurable, with a dedicated Quick Settings tile):
+- **Optional Environment Controls & Automatic Restore** (all 6 toggles are **OFF by default**, independently configurable, with a dedicated Quick Settings tile):
   - Mute media volume and restore it after verifying the active audio output route
   - Turn off Auto-Brightness, Wi-Fi, Bluetooth, and Location, restoring previous states on exit
-  - Optional **Temporary Lockscreen Verification Bypass** (off by default, requires confirming a first-time risk notice; operates in SystemUI memory only without altering system credentials, and clears on exit or reboot)
+  - Optional **Temporary Lockscreen Verification Bypass** (gated by a first-time risk notice; operates in SystemUI memory only without altering system credentials, and clears on exit or reboot)
 
 ### Safety & Utilities
 
 - **Global Emergency Exit**: Triple-press **Volume-Down within 2 seconds** from anywhere to exit immediately and restore all display and hardware states; both modes also enforce a 2-hour safety timeout.
-- **Hide Launcher Icon & Dual-Process Logs**: Hide from launcher (re-open via LSPosed Manager or the blank-area Settings button) and inspect, copy, or clear live dual-process logs directly in-app.
+- **Hide Launcher Icon, Update Check & Dual-Process Logs**: Hide from launcher (re-open via LSPosed Manager or the blank-area Settings button); check for new GitHub Releases manually with direct APK/release links (user-initiated read-only check only, zero background networking); and inspect, copy, or clear live dual-process logs directly in-app.
 
 ---
 
@@ -55,7 +53,7 @@ A **libxposed API 102** module for Android 13–17 that brings back the classic 
    - **System Framework (`system`)**
    - **System UI (`com.android.systemui`)**
    - *(Optional)* AOSP/Pixel Launcher (`com.android.launcher3` / `com.google.android.apps.nexuslauncher`) or ColorOS Sidebar (`com.coloros.smartsidebar` / `com.oplus.pscanvas`)
-3. Reboot, open the app, and confirm the status bar shows **双引擎就绪 (Both Engines Ready)**. You can add Quick Settings tiles for both One-Handed Mode and Lubenwei Mode directly from the in-app Quick Tools section.
+3. Reboot, open the app, and confirm the status bar shows **双引擎就绪 (Both Engines Ready)**. You can add Quick Settings tiles for both One-Handed Mode and Top Window Mode directly from the in-app Quick Tools section.
 
 ### External Automation Broadcasts (Tasker / Shortcuts)
 

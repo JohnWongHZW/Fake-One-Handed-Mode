@@ -33,13 +33,12 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Unified WMShell One-Handed & Lubenwei display runtime running inside SystemUI.
+ * Unified WMShell One-Handed & Top Window display runtime running inside SystemUI.
  *
- * Both One-Handed Mode (portrait bottom-left/right proportional shrink) and Lubenwei Mode
+ * Both One-Handed Mode (portrait bottom-left/right proportional shrink) and Top Window Mode
  * (landscape camera-side left-1/3 90-degree rotated shrink with pure-black OLED surround)
  * share the exact same OneHandedDisplayAreaOrganizer + HandyBackground pipeline so SystemUI
- * blurs (Notification Shade, Control Center, Recents) always render at full physical resolution
- * with zero misalignment and zero black borders.
+ * blurs (Notification Shade, Control Center, Recents) always render cleanly at full resolution.
  */
 final class HandyRuntime implements DisplayManager.DisplayListener {
     interface SplitViewportListener {
@@ -47,7 +46,14 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     }
 
     private static final long MAX_SESSION_MS = 2L * 60L * 60L * 1000L;
-    private static final float LUBENWEI_OFFSET_FRACTION = 0.5f;
+    private static final float TOP_WINDOW_OFFSET_FRACTION = 0.5f;
+
+    // Lazy-cached reflection handles for freeform task probing
+    private static volatile boolean freeformReflectInit;
+    private static Field taskConfigField;
+    private static Field taskVisibleField;
+    private static Field winConfigField;
+    private static Method getWindowingModeMethod;
 
     private final Object controller;
     private final SharedPreferences preferences;
@@ -56,6 +62,7 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     private final BackgroundParentProvider backgroundParentProvider;
 
     private final Context context;
+    private final KeyguardManager keyguardManager;
     private final Handler handler;
     private final Object organizer;
     private final Display display;
@@ -72,10 +79,10 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     private final Method applyTransformMethod;
     private final Method eventGetDisplayIdMethod;
 
-    private final Matrix lbwForwardMatrix = new Matrix();
-    private final Matrix lbwInverseMatrix = new Matrix();
-    private volatile int lbwMatrixW;
-    private volatile int lbwMatrixH;
+    private final Matrix topWindowForwardMatrix = new Matrix();
+    private final Matrix topWindowInverseMatrix = new Matrix();
+    private volatile int topWindowMatrixW;
+    private volatile int topWindowMatrixH;
     private final Matrix ohForwardMatrix = new Matrix();
     private final Matrix ohInverseMatrix = new Matrix();
     private volatile int ohMatrixW;
@@ -83,6 +90,8 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     private volatile float ohMatrixTop = Float.NaN;
     private volatile float ohMatrixAnchor = Float.NaN;
     private volatile long lastShadeTouchDownTime = Long.MIN_VALUE;
+    private final ThreadLocal<PointF> transformPoint = ThreadLocal.withInitial(PointF::new);
+    private final ThreadLocal<PointF> freeformPoint = ThreadLocal.withInitial(PointF::new);
 
     private volatile ModuleConfig config;
     private ScreenSpec screen;
@@ -104,17 +113,20 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     private Boolean explicitSideRequest;
     private boolean explicitTriggerBypass;
 
-    // Unified Lubenwei session state (reuses OneHandedDisplayAreaOrganizer without HandySurround)
-    private volatile boolean lubenweiActive;
-    private volatile boolean lubenweiSession;
-    private volatile boolean pendingLubenweiEntry;
-    private volatile boolean lubenweiExitAllowed;
+    // Unified Top Window session state (reuses OneHandedDisplayAreaOrganizer without HandySurround)
+    private volatile boolean topWindowActive;
+    private volatile boolean topWindowSession;
+    private volatile boolean pendingTopWindowEntry;
+    private volatile boolean topWindowExitAllowed;
+    private boolean pendingHandAfterTopWindow;
+    private boolean pendingHandRight;
+    private int topWindowEntrySeq;
 
     private SplitViewportListener splitViewportListener;
 
     private XiaomiHiddenBarGesture hiddenBarGesture;
     private BottomSwipeHoldGesture swipeHoldGesture;
-    private LubenweiGestureRelay lubenweiGestureRelay;
+    private TopWindowGestureRelay topWindowGestureRelay;
     private OneHandedInnerBackGesture innerBackGesture;
 
     interface BackgroundParentProvider {
@@ -124,7 +136,7 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     private final Choreographer.FrameCallback resizeFrameCallback = frameTimeNanos -> applyResize();
 
     private final Runnable sessionTimeoutRunnable = () -> {
-        if (getState() == 2 && !lubenweiSession) {
+        if (getState() == 2 && !topWindowSession) {
             Diagnostics.add("单手模式已达 2 小时保护上限，自动退出");
             requestExit();
         }
@@ -145,19 +157,19 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
         @Override public void onReceive(Context ctx, Intent intent) {
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
-                // Lubenwei mode MUST stay active across screen-off; only normal one-handed exits.
-                if (lubenweiSession || lubenweiActive) {
+                // Top Window Mode stays active across screen-off; only normal one-handed exits.
+                if (topWindowSession || topWindowActive) {
                     return;
                 }
                 resizePending = false;
                 requestExit();
             } else if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_USER_PRESENT.equals(action)) {
-                if (lubenweiSession) {
+                if (topWindowSession) {
                     handler.postDelayed(() -> {
-                        if (lubenweiSession && getState() == 2) {
-                            reassertLubenweiGeometry();
-                        } else if (lubenweiActive && getState() == 0) {
-                            enterLubenweiSession();
+                        if (topWindowSession && getState() == 2) {
+                            reassertTopWindowGeometry();
+                        } else if (topWindowActive && getState() == 0) {
+                            enterTopWindowSession();
                         }
                     }, 80L);
                 }
@@ -167,10 +179,11 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
 
     private final BroadcastReceiver externalStartReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context ctx, Intent intent) {
-            if (lubenweiSession || lubenweiActive) return;
             String side = intent.getStringExtra("side");
             boolean anchorRight = side == null ? !config.left : !"left".equals(side);
-            if (getState() == 0) {
+            if (topWindowSession || topWindowActive) {
+                morphTopWindowToOneHanded(anchorRight);
+            } else if (getState() == 0) {
                 triggerStart(anchorRight);
             } else if (getState() == 2 && right != anchorRight) {
                 switchSide();
@@ -180,36 +193,36 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
 
     private final BroadcastReceiver externalStopReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context ctx, Intent intent) {
-            if (!lubenweiSession) requestExit();
+            if (!topWindowSession) requestExit();
         }
     };
 
     private final BroadcastReceiver internalSyncReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context ctx, Intent intent) {
-            boolean lbwHandled = false;
-            if (intent.hasExtra(Protocol.EXTRA_LBW_ACTIVE)) {
-                boolean active = intent.getBooleanExtra(Protocol.EXTRA_LBW_ACTIVE, false);
-                boolean bypass = intent.getBooleanExtra(Protocol.EXTRA_LBW_BYPASS_KEYGUARD, false);
-                lubenweiActive = active;
+            boolean topWindowHandled = false;
+            if (intent.hasExtra(Protocol.EXTRA_TOP_WINDOW_ACTIVE)) {
+                boolean active = intent.getBooleanExtra(Protocol.EXTRA_TOP_WINDOW_ACTIVE, false);
+                boolean bypass = intent.getBooleanExtra(Protocol.EXTRA_TOP_WINDOW_BYPASS_KEYGUARD, false);
+                topWindowActive = active;
                 KeyguardBypassHook.setActive(active && bypass);
-                Diagnostics.add("收到 system_server 同步: lbw=" + active + ", bypassKeyguard=" + (active && bypass));
+                Diagnostics.add("收到 system_server 同步: topWindow=" + active + ", bypassKeyguard=" + (active && bypass));
                 if (active) {
-                    lbwHandled = enterLubenweiSession();
+                    topWindowHandled = enterTopWindowSession();
                 } else {
-                    exitLubenweiSession();
-                    lbwHandled = true;
+                    exitTopWindowSession();
+                    topWindowHandled = true;
                 }
             }
             if (intent.getBooleanExtra(Protocol.EXTRA_FORCE_EXIT_HAND, false)) {
                 Diagnostics.add("收到系统强制退出缩放模式指令");
-                if (lubenweiSession) {
-                    exitLubenweiSession();
+                if (topWindowSession) {
+                    exitTopWindowSession();
                 } else {
                     requestExit();
                 }
             }
             String startSide = intent.getStringExtra(Protocol.EXTRA_START_HAND_SIDE);
-            if (startSide != null && !lubenweiSession && !lubenweiActive
+            if (startSide != null && !topWindowSession && !topWindowActive
                     && getState() == 0 && config.gestureSwipeHold
                     && (swipeHoldGesture == null || !swipeHoldGesture.wasTriggeredRecently(650L))) {
                 boolean anchorRight = "right".equals(startSide);
@@ -220,8 +233,8 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
             if (isOrderedBroadcast()) {
                 Bundle ack = new Bundle();
                 ack.putBoolean("sysuiOk", true);
-                ack.putBoolean("lbwSession", lubenweiSession || pendingLubenweiEntry);
-                ack.putBoolean("lbwHandled", lbwHandled);
+                ack.putBoolean("topWindowSession", topWindowSession || pendingTopWindowEntry);
+                ack.putBoolean("topWindowHandled", topWindowHandled);
                 setResultCode(1);
                 setResultExtras(ack);
             }
@@ -242,15 +255,19 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
                     configSaved = true;
                     msg = isOneHandedActive() ? "配置已更新并即时生效" : "单手配置已同步";
                 } else if ("hand_toggle".equals(op)) {
-                    if (lubenweiSession || isOneHandedActive() || getState() == 1) {
-                        if (lubenweiSession) {
-                            exitLubenweiSession();
-                            notifySystemStopLubenwei();
-                            msg = "正在退出卢本伟模式";
-                        } else {
-                            requestExit();
-                            msg = "正在退出单手模式";
+                    if (topWindowSession || topWindowActive) {
+                        if (intent.hasExtra(Protocol.KEY_PERCENT)) {
+                            ModuleConfig next = ModuleConfig.fromBundle(intent.getExtras(), config);
+                            applyConfig(next, false);
                         }
+                        String side = intent.getStringExtra("side");
+                        boolean anchorRight = side != null ? !"left".equals(side) : !config.left;
+                        msg = morphTopWindowToOneHanded(anchorRight)
+                                ? "已从顶窗切换至单手模式"
+                                : "请先解锁并保持竖屏后再开启";
+                    } else if (isOneHandedActive() || getState() == 1) {
+                        requestExit();
+                        msg = "正在退出单手模式";
                     } else {
                         String side = intent.getStringExtra("side");
                         if (intent.hasExtra(Protocol.KEY_PERCENT)) {
@@ -271,7 +288,11 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
                     }
                     String side = intent.getStringExtra("side");
                     boolean anchorRight = side != null ? !"left".equals(side) : !config.left;
-                    if (isOneHandedActive()) {
+                    if (topWindowSession || topWindowActive) {
+                        msg = morphTopWindowToOneHanded(anchorRight)
+                                ? "已从顶窗切换至单手模式"
+                                : "请先解锁并保持竖屏后再开启";
+                    } else if (isOneHandedActive()) {
                         if (right != anchorRight) switchSide();
                         msg = "已切换至" + (anchorRight ? "右手" : "左手");
                     } else if (triggerStart(anchorRight)) {
@@ -287,16 +308,16 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
                         msg = "当前未开启单手模式";
                     }
                 } else if ("hand_stop".equals(op) || "stop".equals(op)) {
-                    if (lubenweiSession) {
-                        exitLubenweiSession();
-                        notifySystemStopLubenwei();
+                    if (topWindowSession) {
+                        exitTopWindowSession();
+                        notifySystemStopTopWindow(false);
                     } else {
                         requestExit();
                     }
                     msg = "单手模式已退出";
                 } else {
-                    if (lubenweiSession) {
-                        msg = "卢本伟模式渲染运行中 · 原生零黑边管线";
+                    if (topWindowSession) {
+                        msg = "顶窗模式运行中";
                     } else if (isOneHandedActive()) {
                         msg = "单手模式运行中 · " + (right ? "右手" : "左手") + " " + Math.round(getScale() * 100f) + "%";
                     } else {
@@ -313,8 +334,8 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
             reply.putString("versionName", Protocol.VERSION_NAME);
             reply.putBoolean("sysuiConnected", true);
             reply.putBoolean("handReady", true);
-            reply.putBoolean("handActive", !lubenweiSession && (getState() == 1 || getState() == 2));
-            reply.putBoolean("lubenweiSession", lubenweiSession);
+            reply.putBoolean("handActive", !topWindowSession && (getState() == 1 || getState() == 2));
+            reply.putBoolean("topWindowSession", topWindowSession);
             reply.putInt("handState", getState());
             reply.putString("side", right ? "right" : "left");
             reply.putInt("percent", Math.round(getScale() * 100f));
@@ -327,7 +348,7 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
             reply.putString("diagnostics", Diagnostics.report(
                     "SystemUI hooks ready: true; freeformCoexist=" + SystemUiHooks.isFreeformCoexistEnabled()
                             + "; keyguardHook=" + KeyguardBypassHook.isInstalled()
-                            + "; state=" + getState() + "; lbwSession=" + lubenweiSession));
+                            + "; state=" + getState() + "; topWindowSession=" + topWindowSession));
             setResultCode(1);
             setResultExtras(reply);
         }
@@ -346,6 +367,7 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
         this.backgroundParentProvider = backgroundParentProvider;
 
         this.context = (Context) Reflect.getObjectField(controller, "mContext");
+        this.keyguardManager = context.getSystemService(KeyguardManager.class);
         this.handler = (Handler) Reflect.getObjectField(controller, "mMainHandler");
         this.organizer = Reflect.getObjectField(controller, "mDisplayAreaOrganizer");
         DisplayManager dm = context.getSystemService(DisplayManager.class);
@@ -377,13 +399,13 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
         this.getVsyncIdMethod = Reflect.findMethodOrNull(Choreographer.class, "getVsyncId");
         this.applyTransformMethod = Reflect.findMethodOrNull(MotionEvent.class, "applyTransform", Matrix.class);
         this.eventGetDisplayIdMethod = Reflect.findMethodOrNull(android.view.InputEvent.class, "getDisplayId");
-        refreshLubenweiMatrices();
+        refreshTopWindowMatrices();
 
         this.overlay = new HandySurround(context, handler, new HandySurround.Listener() {
-            @Override public void onExit() { if (!lubenweiSession) requestExit(); }
-            @Override public void onSettings() { if (!lubenweiSession) openSettings(); }
-            @Override public void onSwitchSide() { if (!lubenweiSession) switchSide(); }
-            @Override public void onResize(float scale, boolean finished) { if (!lubenweiSession) resize(scale, finished); }
+            @Override public void onExit() { if (!topWindowSession) requestExit(); }
+            @Override public void onSettings() { if (!topWindowSession) openSettings(); }
+            @Override public void onSwitchSide() { if (!topWindowSession) switchSide(); }
+            @Override public void onResize(float scale, boolean finished) { if (!topWindowSession) resize(scale, finished); }
         });
         this.overlay.configure(config);
     }
@@ -405,15 +427,15 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     }
 
     boolean isOneHandedActive() {
-        return !lubenweiSession && getState() == 2;
+        return !topWindowSession && getState() == 2;
     }
 
-    boolean isLubenweiSession() {
-        return lubenweiSession;
+    boolean isTopWindowSession() {
+        return topWindowSession;
     }
 
-    boolean isLubenweiExitAllowed() {
-        return lubenweiExitAllowed;
+    boolean isTopWindowExitAllowed() {
+        return topWindowExitAllowed;
     }
 
     boolean keepNavGestures() {
@@ -494,21 +516,21 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
         };
 
         this.hiddenBarGesture = new XiaomiHiddenBarGesture(context, handler, new XiaomiHiddenBarGesture.Callback() {
-            @Override public boolean canStart() { return !lubenweiSession && !lubenweiActive && getState() == 0 && canEnter(); }
+            @Override public boolean canStart() { return !topWindowSession && !topWindowActive && getState() == 0 && canEnter(); }
             @Override public boolean isEnabled() { return config.gesturePullDown; }
             @Override public void pilferPointers() { doPilfer.run(); }
             @Override public void startOneHanded(boolean anchorRight) { triggerStart(anchorRight); }
         });
 
         this.swipeHoldGesture = new BottomSwipeHoldGesture(context, handler, new BottomSwipeHoldGesture.Callback() {
-            @Override public boolean canStart() { return !lubenweiSession && !lubenweiActive && getState() == 0 && canEnter(); }
+            @Override public boolean canStart() { return !topWindowSession && !topWindowActive && getState() == 0 && canEnter(); }
             @Override public boolean isEnabled() { return config.gestureSwipeHold; }
             @Override public int getHoldDurationMs() { return config.swipeHoldMs; }
             @Override public void pilferPointers() { doPilfer.run(); }
             @Override public void startOneHanded(boolean anchorRight) { triggerStart(anchorRight); }
         });
 
-        this.lubenweiGestureRelay = new LubenweiGestureRelay(context, handler, new LubenweiGestureRelay.Callback() {
+        this.topWindowGestureRelay = new TopWindowGestureRelay(context, handler, new TopWindowGestureRelay.Callback() {
             @Override public void pilferPointers() { doPilfer.run(); }
             @Override public boolean isShadeHandlingTouch(long downTime) { return isShadeHandlingGesture(downTime); }
         });
@@ -525,7 +547,7 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
                 ensureControllerEnabled();
             }
         });
-        Diagnostics.add("HandyRuntime 已挂载到 OneHandedController（统一单手/卢本伟双模式管线）");
+        Diagnostics.add("HandyRuntime 已挂载到 OneHandedController（统一单手/顶窗双模式管线）");
     }
 
     private void registerReceiverCompat(BroadcastReceiver r, IntentFilter filter, String perm) {
@@ -536,96 +558,166 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
         }
     }
 
-    private void notifySystemStopLubenwei() {
+    private void notifySystemStopTopWindow(boolean skipSysUiSync) {
         try {
             context.sendBroadcast(new Intent(Protocol.ACTION_INTERNAL_SYSTEM_SYNC)
                     .setPackage("android")
-                    .putExtra("op", "stop"), null);
+                    .putExtra("op", "stop")
+                    .putExtra("skipSysUiSync", skipSysUiSync), null);
         } catch (Throwable ignored) {}
     }
 
-    /** Enters Lubenwei camera-side left-1/3 landscape mode on the native OneHanded display pipeline. */
-    boolean enterLubenweiSession() {
+    /** Enters Top Window camera-side left-1/3 landscape mode on the native OneHanded display pipeline. */
+    boolean enterTopWindowSession() {
+        final int seq = ++topWindowEntrySeq;
+        pendingHandAfterTopWindow = false;
         ensureControllerEnabled();
         screen = ScreenSpec.read(display, context.getResources().getDisplayMetrics().density);
         if (screen.width < 320 || screen.height <= screen.width) {
-            Diagnostics.add("卢本伟模式需要竖屏物理尺寸，当前屏幕不满足");
+            Diagnostics.add("顶窗模式需要竖屏物理尺寸，当前屏幕不满足");
             return false;
         }
         int st = getState();
         if (st == 2) {
-            // Seamlessly morph from normal One-Handed Mode into Lubenwei Mode without flicker
-            lubenweiSession = true;
-            pendingLubenweiEntry = false;
-            lubenweiExitAllowed = false;
+            if (topWindowSession) {
+                reassertTopWindowGeometry();
+                return true;
+            }
+            // Seamlessly morph from normal One-Handed Mode into Top Window Mode without flicker
+            topWindowSession = true;
+            pendingTopWindowEntry = false;
+            topWindowExitAllowed = false;
             handler.removeCallbacks(sessionTimeoutRunnable);
+            if (innerBackGesture != null) innerBackGesture.reset();
             if (sideAnimator != null) sideAnimator.cancel();
+            if (resizing) finishResize(false);
+            else cancelResizeFrame();
+            if (splitViewportListener != null) splitViewportListener.onSplitViewportChanged(false);
             overlay.hide();
             background.hide();
             background.prepare(context, screen, Protocol.BG_BLACK, backgroundParentProvider.get());
-            navigation.setHiddenForLubenwei(true);
-            if (navGestureMode != null) navGestureMode.setLubenweiActive(true);
-            if (lubenweiGestureRelay != null) lubenweiGestureRelay.reset();
-            refreshLubenweiMatrices();
-            Reflect.setField(controller, "mOffSetFraction", LUBENWEI_OFFSET_FRACTION);
-            reassertLubenweiGeometry();
-            handler.post(this::reassertLubenweiGeometry);
+            navigation.setHiddenForTopWindow(true);
+            if (navGestureMode != null) navGestureMode.setTopWindowActive(true);
+            if (topWindowGestureRelay != null) topWindowGestureRelay.reset();
+            refreshTopWindowMatrices();
+            Reflect.setField(controller, "mOffSetFraction", TOP_WINDOW_OFFSET_FRACTION);
+            reassertTopWindowGeometry();
+            handler.post(this::reassertTopWindowGeometry);
             publishMode(0);
-            Diagnostics.add("已从单手模式无缝切换至卢本伟零黑边渲染管线");
+            Diagnostics.add("已从单手模式无缝切换至顶窗模式");
             return true;
         }
         if (st == 1 || st == 3) {
             handler.postDelayed(() -> {
-                if (lubenweiActive && !lubenweiSession) enterLubenweiSession();
+                if (seq == topWindowEntrySeq && topWindowActive && !topWindowSession) {
+                    enterTopWindowSession();
+                }
             }, 240L);
             return true;
         }
 
-        // State == 0: start native OneHandedDisplayAreaOrganizer in Lubenwei mode
-        pendingLubenweiEntry = true;
-        lubenweiExitAllowed = false;
+        // State == 0: start native OneHandedDisplayAreaOrganizer in Top Window mode
+        pendingTopWindowEntry = true;
+        topWindowExitAllowed = false;
         explicitTriggerBypass = true;
         try {
             Reflect.callMethod(controller, "startOneHanded");
             handler.postDelayed(() -> {
-                if (lubenweiActive && getState() == 0) {
-                    Diagnostics.add("卢本伟首轮进入未切入状态，尝试解锁控制器标志并重试");
+                if (seq == topWindowEntrySeq && topWindowActive && getState() == 0) {
+                    Diagnostics.add("顶窗首轮进入未切入状态，尝试解锁控制器标志并重试");
                     ensureControllerEnabled();
-                    pendingLubenweiEntry = true;
+                    pendingTopWindowEntry = true;
                     explicitTriggerBypass = true;
                     try {
                         Reflect.callMethod(controller, "startOneHanded");
                     } catch (Throwable ignored) {}
                     handler.postDelayed(() -> {
-                        if (lubenweiActive && getState() == 0) {
-                            Diagnostics.add("卢本伟重试仍未进入(state=0, lockedDisabled="
+                        if (seq == topWindowEntrySeq && topWindowActive && getState() == 0) {
+                            Diagnostics.add("顶窗重试仍未进入(state=0, lockedDisabled="
                                     + Reflect.getObjectFieldOrNull(controller, "mLockedDisabled")
                                     + ", enabled=" + Reflect.getObjectFieldOrNull(controller, "mIsOneHandedEnabled")
                                     + ")，通知回滚");
-                            forceClearLubenweiState();
-                            lubenweiActive = false;
-                            notifySystemStopLubenwei();
+                            forceClearTopWindowState();
+                            topWindowActive = false;
+                            notifySystemStopTopWindow(false);
                         }
                     }, 350L);
                 }
             }, 260L);
             return true;
         } catch (Throwable t) {
-            pendingLubenweiEntry = false;
+            pendingTopWindowEntry = false;
             explicitTriggerBypass = false;
-            Diagnostics.add("卢本伟模式启动 OneHanded 管线失败: " + Diagnostics.concise(t));
+            Diagnostics.add("顶窗模式启动显示管线失败: " + Diagnostics.concise(t));
             return false;
         }
     }
 
-    /** Cleanly exits Lubenwei session and smoothly animates back to full portrait screen. */
-    void exitLubenweiSession() {
-        pendingLubenweiEntry = false;
-        if (!lubenweiSession && getState() == 0) {
-            navigation.setHiddenForLubenwei(false);
+    /** Seamlessly switches directly from Top Window Mode into proportional One-Handed Mode without dropping to fullscreen. */
+    boolean morphTopWindowToOneHanded(boolean anchorRight) {
+        if (!canEnter()) return false;
+        int st = getState();
+        if (st == 1 || st == 3) {
+            pendingHandAfterTopWindow = true;
+            pendingHandRight = anchorRight;
+            exitPending = false;
+            return true;
+        }
+        screen = ScreenSpec.read(display, context.getResources().getDisplayMetrics().density);
+        if (screen.width < 320 || screen.height <= screen.width) return false;
+
+        pendingHandAfterTopWindow = false;
+        topWindowEntrySeq++;
+        topWindowActive = false;
+        topWindowSession = false;
+        pendingTopWindowEntry = false;
+        topWindowExitAllowed = false;
+        KeyguardBypassHook.setActive(false);
+        if (topWindowGestureRelay != null) topWindowGestureRelay.reset();
+        navigation.setHiddenForTopWindow(false);
+        if (navGestureMode != null) navGestureMode.setTopWindowActive(false);
+        notifySystemStopTopWindow(true);
+
+        if (st == 2) {
+            if (sideAnimator != null) sideAnimator.cancel();
+            right = anchorRight;
+            anchor = right ? 1f : 0f;
+            entryTime = SystemClock.elapsedRealtime();
+            lastSurroundOffset = Float.NaN;
+            lastSurroundX = Float.NaN;
+            pendingScale = getScale();
+            Reflect.setField(controller, "mOffSetFraction", 1f - getScale());
+
+            background.hide();
+            activeBgStyle = config.bgStyle;
+            prepareBackground();
+            overlay.show(screen, getScale(), right);
+            applyGeometry(null);
+            overlay.onEntryFinished();
+            publishMode(right ? 2 : 1);
+            handler.removeCallbacks(sessionTimeoutRunnable);
+            handler.postDelayed(sessionTimeoutRunnable, MAX_SESSION_MS);
+            if (splitViewportListener != null) splitViewportListener.onSplitViewportChanged(true);
+            Diagnostics.add("已从顶窗模式无缝切换至单手模式: "
+                    + (right ? "右手" : "左手") + " " + Math.round(getScale() * 100f) + "%");
+            return true;
+        }
+
+        background.hide();
+        navigation.reset();
+        return triggerStart(anchorRight);
+    }
+
+    /** Cleanly exits Top Window session and smoothly animates back to full portrait screen. */
+    void exitTopWindowSession() {
+        topWindowEntrySeq++;
+        pendingHandAfterTopWindow = false;
+        if (!topWindowSession && !pendingTopWindowEntry) {
+            navigation.setHiddenForTopWindow(false);
             return;
         }
-        lubenweiExitAllowed = true;
+        pendingTopWindowEntry = false;
+        topWindowExitAllowed = true;
         int st = getState();
         if (st == 1) {
             exitPending = true;
@@ -633,29 +725,30 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
             try {
                 Reflect.callMethod(controller, "stopOneHanded");
             } catch (Throwable t) {
-                Diagnostics.add("卢本伟模式退出 stopOneHanded 异常: " + Diagnostics.concise(t));
-                forceClearLubenweiState();
+                Diagnostics.add("顶窗模式退出 stopOneHanded 异常: " + Diagnostics.concise(t));
+                forceClearTopWindowState();
             }
         } else {
-            forceClearLubenweiState();
+            forceClearTopWindowState();
         }
     }
 
-    private void forceClearLubenweiState() {
-        lubenweiSession = false;
-        pendingLubenweiEntry = false;
-        lubenweiExitAllowed = false;
-        if (lubenweiGestureRelay != null) lubenweiGestureRelay.reset();
-        if (navGestureMode != null) navGestureMode.setLubenweiActive(false);
+    private void forceClearTopWindowState() {
+        topWindowEntrySeq++;
+        topWindowSession = false;
+        pendingTopWindowEntry = false;
+        topWindowExitAllowed = false;
+        if (topWindowGestureRelay != null) topWindowGestureRelay.reset();
+        if (navGestureMode != null) navGestureMode.setTopWindowActive(false);
         background.hide();
         navigation.reset();
         Reflect.setField(controller, "mOffSetFraction", 1f - getScale());
     }
 
-    void reassertLubenweiGeometry() {
-        if (!lubenweiSession) return;
-        refreshLubenweiMatrices();
-        float offset = screen.height * LUBENWEI_OFFSET_FRACTION;
+    void reassertTopWindowGeometry() {
+        if (!topWindowSession) return;
+        refreshTopWindowMatrices();
+        float offset = screen.height * TOP_WINDOW_OFFSET_FRACTION;
         Map<?, ?> leashes = (Map<?, ?>) Reflect.getObjectField(organizer, "mDisplayAreaTokenMap");
         SystemUiHooks.BYPASS_SET_POSITION_HOOK.set(Boolean.TRUE);
         try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
@@ -667,7 +760,7 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
             }
             tx.apply();
         } catch (Throwable t) {
-            Diagnostics.add("reassertLubenweiGeometry 异常: " + Diagnostics.concise(t));
+            Diagnostics.add("reassertTopWindowGeometry 异常: " + Diagnostics.concise(t));
         } finally {
             SystemUiHooks.BYPASS_SET_POSITION_HOOK.remove();
         }
@@ -681,15 +774,15 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
         } catch (Throwable ignored) {}
     }
 
-    private void refreshLubenweiMatrices() {
+    private void refreshTopWindowMatrices() {
         ScreenSpec s = screen;
         if (s == null || s.width < 320 || s.height <= s.width) return;
-        if (lbwMatrixW == s.width && lbwMatrixH == s.height) return;
-        synchronized (lbwForwardMatrix) {
-            lbwForwardMatrix.setValues(Geometry.lubenweiForwardMatrixValues(s.width, s.height));
-            lbwInverseMatrix.setValues(Geometry.lubenweiInverseMatrixValues(s.width, s.height));
-            lbwMatrixW = s.width;
-            lbwMatrixH = s.height;
+        if (topWindowMatrixW == s.width && topWindowMatrixH == s.height) return;
+        synchronized (topWindowForwardMatrix) {
+            topWindowForwardMatrix.setValues(Geometry.topWindowForwardMatrixValues(s.width, s.height));
+            topWindowInverseMatrix.setValues(Geometry.topWindowInverseMatrixValues(s.width, s.height));
+            topWindowMatrixW = s.width;
+            topWindowMatrixH = s.height;
         }
     }
 
@@ -705,6 +798,21 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
 
     boolean isSurroundRootView(View v) {
         return overlay != null && overlay.isOwnRootView(v);
+    }
+
+    private void ensureOhMatricesLocked(ScreenSpec s, float top, float anc) {
+        if (ohMatrixW != s.width || ohMatrixH != s.height
+                || Math.abs(ohMatrixTop - top) > 0.25f
+                || Math.abs(ohMatrixAnchor - anc) > 0.001f) {
+            float scale = Math.max(0.1f, 1f - top / s.height);
+            float left = s.width * (1f - scale) * anc;
+            ohForwardMatrix.setValues(Geometry.oneHandedForwardMatrixValues(scale, left, top));
+            ohInverseMatrix.setValues(Geometry.oneHandedInverseMatrixValues(scale, left, top));
+            ohMatrixW = s.width;
+            ohMatrixH = s.height;
+            ohMatrixTop = top;
+            ohMatrixAnchor = anc;
+        }
     }
 
     /**
@@ -725,21 +833,10 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
             float top = safeVisualOffset();
             float scale = Math.max(0.1f, 1f - top / s.height);
             if (scale >= 0.995f) return false;
-            float anc = anchor;
-            float left = s.width * (1f - scale) * anc;
             float origX = event.getX();
             float origY = event.getY();
             synchronized (ohForwardMatrix) {
-                if (ohMatrixW != s.width || ohMatrixH != s.height
-                        || Math.abs(ohMatrixTop - top) > 0.25f
-                        || Math.abs(ohMatrixAnchor - anc) > 0.001f) {
-                    ohForwardMatrix.setValues(Geometry.oneHandedForwardMatrixValues(scale, left, top));
-                    ohInverseMatrix.setValues(Geometry.oneHandedInverseMatrixValues(scale, left, top));
-                    ohMatrixW = s.width;
-                    ohMatrixH = s.height;
-                    ohMatrixTop = top;
-                    ohMatrixAnchor = anc;
-                }
+                ensureOhMatricesLocked(s, top, anchor);
                 applyTransformMethod.invoke(event, ohInverseMatrix);
                 event.transform(ohForwardMatrix);
             }
@@ -765,20 +862,20 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
      * getRawX()/getRawY() and historical raw coordinates match rotated logical portrait space
      * while preserving exact window-local getX()/getY() for all pointers.
      */
-    boolean mapLubenweiWindowMotionEvent(MotionEvent event) {
-        if (!lubenweiSession || applyTransformMethod == null || event == null) return false;
+    boolean mapTopWindowWindowMotionEvent(MotionEvent event) {
+        if (!topWindowSession || applyTransformMethod == null || event == null) return false;
         try {
             if (eventGetDisplayIdMethod != null
                     && !Integer.valueOf(Display.DEFAULT_DISPLAY).equals(eventGetDisplayIdMethod.invoke(event))) {
                 return false;
             }
-            refreshLubenweiMatrices();
-            if (lbwMatrixW < 320 || lbwMatrixH <= lbwMatrixW) return false;
+            refreshTopWindowMatrices();
+            if (topWindowMatrixW < 320 || topWindowMatrixH <= topWindowMatrixW) return false;
             float origX = event.getX();
             float origY = event.getY();
-            synchronized (lbwForwardMatrix) {
-                applyTransformMethod.invoke(event, lbwInverseMatrix);
-                event.transform(lbwForwardMatrix);
+            synchronized (topWindowForwardMatrix) {
+                applyTransformMethod.invoke(event, topWindowInverseMatrix);
+                event.transform(topWindowForwardMatrix);
             }
             event.setLocation(origX, origY);
             return true;
@@ -788,10 +885,8 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     }
 
     boolean triggerStart(boolean anchorRight) {
-        if (lubenweiActive || lubenweiSession) {
-            exitLubenweiSession();
-            notifySystemStopLubenwei();
-            return false;
+        if (topWindowActive || topWindowSession) {
+            return morphTopWindowToOneHanded(anchorRight);
         }
         if (getState() != 0 || !canEnter()) return false;
         explicitSideRequest = anchorRight;
@@ -826,7 +921,7 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
         if (scaleChanged) {
             pendingScale = getScale();
             syncScaleToSystemServer(Math.round(pendingScale * 100f));
-            if (!lubenweiSession) {
+            if (!topWindowSession) {
                 int st = getState();
                 if (st == 2) {
                     applyGeometry(null);
@@ -838,11 +933,11 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
                 }
             }
         }
-        if (!lubenweiSession) {
+        if (!topWindowSession) {
             Reflect.setField(controller, "mOffSetFraction", 1f - getScale());
         }
 
-        if (!fromPrefs && !lubenweiSession && prev != null && prev.left != next.left
+        if (!fromPrefs && !topWindowSession && prev != null && prev.left != next.left
                 && getState() == 2 && right == next.left) {
             switchSide();
         }
@@ -881,8 +976,8 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     }
 
     boolean prepareEntry() {
-        boolean enteringLbw = pendingLubenweiEntry;
-        if (!enteringLbw && !canEnter()) {
+        boolean enteringTopWindow = pendingTopWindowEntry;
+        if (!enteringTopWindow && !canEnter()) {
             explicitSideRequest = null;
             explicitTriggerBypass = false;
             return false;
@@ -891,17 +986,17 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
         if (st == 2) {
             explicitSideRequest = null;
             explicitTriggerBypass = false;
-            pendingLubenweiEntry = false;
-            if (!lubenweiSession) requestExit();
+            pendingTopWindowEntry = false;
+            if (!topWindowSession) requestExit();
             return false;
         }
         if (st != 0) {
             explicitSideRequest = null;
             explicitTriggerBypass = false;
-            pendingLubenweiEntry = false;
+            pendingTopWindowEntry = false;
             return false;
         }
-        if (!enteringLbw && !explicitTriggerBypass && !config.gesturePullDown) {
+        if (!enteringTopWindow && !explicitTriggerBypass && !config.gesturePullDown) {
             return false;
         }
         explicitTriggerBypass = false;
@@ -915,11 +1010,11 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
 
         screen = ScreenSpec.read(display, context.getResources().getDisplayMetrics().density);
 
-        if (enteringLbw) {
-            pendingLubenweiEntry = false;
-            lubenweiSession = true;
-            lubenweiExitAllowed = false;
-            Reflect.setField(controller, "mOffSetFraction", LUBENWEI_OFFSET_FRACTION);
+        if (enteringTopWindow) {
+            pendingTopWindowEntry = false;
+            topWindowSession = true;
+            topWindowExitAllowed = false;
+            Reflect.setField(controller, "mOffSetFraction", TOP_WINDOW_OFFSET_FRACTION);
             return true;
         }
 
@@ -947,11 +1042,10 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
 
     private boolean canEnter() {
         try {
-            KeyguardManager km = context.getSystemService(KeyguardManager.class);
             boolean provisioned = Settings.Global.getInt(
                     context.getContentResolver(), Settings.Global.DEVICE_PROVISIONED, 1) != 0;
             return display.getRotation() == Surface.ROTATION_0
-                    && (km == null || !km.isKeyguardLocked())
+                    && (keyguardManager == null || !keyguardManager.isKeyguardLocked())
                     && provisioned;
         } catch (Throwable ignored) {
             return false;
@@ -967,23 +1061,21 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     }
 
     Matrix displayToTaskMatrix() {
-        float offset = safeVisualOffset();
-        float visualScale = Math.max(0.1f, 1f - offset / screen.height);
-        float x = screen.width * (1f - visualScale) * anchor;
-        Matrix m = new Matrix();
-        m.setValues(new float[] {
-            1f / visualScale, 0f, -x / visualScale,
-            0f, 1f / visualScale, -offset / visualScale,
-            0f, 0f, 1f
-        });
-        return m;
+        ScreenSpec s = screen;
+        float top = safeVisualOffset();
+        synchronized (ohForwardMatrix) {
+            ensureOhMatricesLocked(s, top, anchor);
+            return ohInverseMatrix;
+        }
     }
 
     PointF freeformPointToDisplay(float x, float y) {
         float offset = safeVisualOffset();
         float visualScale = Math.max(0.1f, 1f - offset / screen.height);
         float ox = screen.width * (1f - visualScale) * anchor;
-        return new PointF(x * visualScale + ox, y * visualScale + offset);
+        PointF pt = freeformPoint.get();
+        pt.set(x * visualScale + ox, y * visualScale + offset);
+        return pt;
     }
 
     private float safeVisualOffset() {
@@ -994,20 +1086,32 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
         return off;
     }
 
-    @SuppressWarnings("deprecation")
-    boolean hasVisibleFreeformTask() {
+    private static void ensureFreeformReflect() {
+        if (freeformReflectInit) return;
+        freeformReflectInit = true;
         try {
             Class<?> taskInfoClass = Class.forName("android.app.TaskInfo");
-            Field cfgField = taskInfoClass.getField("configuration");
-            Field visField = taskInfoClass.getField("isVisible");
-            Field winCfgField = Configuration.class.getField("windowConfiguration");
-            Method getMode = Class.forName("android.app.WindowConfiguration").getDeclaredMethod("getWindowingMode");
+            taskConfigField = taskInfoClass.getField("configuration");
+            taskVisibleField = taskInfoClass.getField("isVisible");
+            winConfigField = Configuration.class.getField("windowConfiguration");
+            getWindowingModeMethod = Class.forName("android.app.WindowConfiguration").getDeclaredMethod("getWindowingMode");
+        } catch (Throwable ignored) {}
+    }
+
+    @SuppressWarnings("deprecation")
+    boolean hasVisibleFreeformTask() {
+        ensureFreeformReflect();
+        if (taskConfigField == null || taskVisibleField == null || winConfigField == null || getWindowingModeMethod == null) {
+            return false;
+        }
+        try {
             ActivityManager am = context.getSystemService(ActivityManager.class);
+            if (am == null) return false;
             List<ActivityManager.RunningTaskInfo> tasks = am.getRunningTasks(Integer.MAX_VALUE);
             for (ActivityManager.RunningTaskInfo task : tasks) {
-                if (visField.getBoolean(task)) {
-                    Object wc = winCfgField.get(cfgField.get(task));
-                    if (Integer.valueOf(5).equals(getMode.invoke(wc))) return true;
+                if (taskVisibleField.getBoolean(task)) {
+                    Object wc = winConfigField.get(taskConfigField.get(task));
+                    if (Integer.valueOf(5).equals(getWindowingModeMethod.invoke(wc))) return true;
                 }
             }
         } catch (Throwable ignored) {}
@@ -1015,7 +1119,7 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     }
 
     void requestExit() {
-        if (lubenweiSession && !lubenweiExitAllowed) return;
+        if (topWindowSession && !topWindowExitAllowed) return;
         int st = getState();
         if (st == 1) {
             exitPending = true;
@@ -1033,13 +1137,13 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
             case 1:
                 lastSurroundOffset = Float.NaN;
                 entryTime = SystemClock.elapsedRealtime();
-                if (lubenweiSession) {
+                if (topWindowSession) {
                     // Pure black background, NO HandySurround (never exit on blank tap), hide portrait nav bar
-                    refreshLubenweiMatrices();
+                    refreshTopWindowMatrices();
                     background.prepare(context, screen, Protocol.BG_BLACK, backgroundParentProvider.get());
-                    navigation.setHiddenForLubenwei(true);
-                    if (navGestureMode != null) navGestureMode.setLubenweiActive(true);
-                    if (lubenweiGestureRelay != null) lubenweiGestureRelay.reset();
+                    navigation.setHiddenForTopWindow(true);
+                    if (navGestureMode != null) navGestureMode.setTopWindowActive(true);
+                    if (topWindowGestureRelay != null) topWindowGestureRelay.reset();
                 } else {
                     prepareBackground();
                     overlay.show(screen, getScale(), right);
@@ -1048,14 +1152,20 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
                 break;
 
             case 2:
-                if (lubenweiSession) {
-                    reassertLubenweiGeometry();
+                if (topWindowSession) {
+                    if (pendingHandAfterTopWindow) {
+                        boolean targetRight = pendingHandRight;
+                        pendingHandAfterTopWindow = false;
+                        handler.post(() -> morphTopWindowToOneHanded(targetRight));
+                        break;
+                    }
+                    reassertTopWindowGeometry();
                     // Re-apply after all transition callbacks (including OneHandedTouchHandler) settle
-                    handler.post(this::reassertLubenweiGeometry);
-                    handler.postDelayed(this::reassertLubenweiGeometry, 120L);
+                    handler.post(this::reassertTopWindowGeometry);
+                    handler.postDelayed(this::reassertTopWindowGeometry, 120L);
                     if (exitPending) {
                         exitPending = false;
-                        handler.post(this::exitLubenweiSession);
+                        handler.post(this::exitTopWindowSession);
                     }
                 } else {
                     overlay.onEntryFinished();
@@ -1075,7 +1185,7 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
                 if (sideAnimator != null) sideAnimator.cancel();
                 if (resizing) finishResize(false);
                 else cancelResizeFrame();
-                if (!lubenweiSession) {
+                if (!topWindowSession) {
                     overlay.onExitStarted();
                 }
                 break;
@@ -1085,17 +1195,21 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
                 if (resizing) finishResize(false);
                 else cancelResizeFrame();
                 exitPending = false;
-                boolean wasLbw = lubenweiSession;
-                lubenweiSession = false;
-                lubenweiExitAllowed = false;
-                if (lubenweiGestureRelay != null) lubenweiGestureRelay.reset();
+                boolean wasTopWindow = topWindowSession;
+                topWindowSession = false;
+                topWindowExitAllowed = false;
+                if (topWindowGestureRelay != null) topWindowGestureRelay.reset();
                 if (innerBackGesture != null) innerBackGesture.reset();
-                if (navGestureMode != null) navGestureMode.setLubenweiActive(false);
+                if (navGestureMode != null) navGestureMode.setTopWindowActive(false);
                 background.hide();
                 overlay.hide();
                 navigation.reset();
                 Reflect.setField(controller, "mOffSetFraction", 1f - getScale());
-                if (!wasLbw) {
+                if (pendingHandAfterTopWindow) {
+                    boolean targetRight = pendingHandRight;
+                    pendingHandAfterTopWindow = false;
+                    handler.post(() -> triggerStart(targetRight));
+                } else if (!wasTopWindow) {
                     if (splitViewportListener != null) splitViewportListener.onSplitViewportChanged(false);
                     publishMode(0);
                     if (resizePending) {
@@ -1179,12 +1293,12 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
         float newScale = percent / 100f;
         if (Math.abs(newScale - getScale()) > 0.0001f) {
             scaleMemory.preview(newScale);
-            if (!lubenweiSession) Reflect.setField(controller, "mOffSetFraction", 1f - getScale());
-            if (updateWindow && !lubenweiSession) applyGeometry(null);
+            if (!topWindowSession) Reflect.setField(controller, "mOffSetFraction", 1f - getScale());
+            if (updateWindow && !topWindowSession) applyGeometry(null);
         }
         ScaleMemory.SaveResult saved = scaleMemory.finishDrag(percent, ModuleConfig.createWriteStamp(context));
         syncScaleToSystemServer(saved.percent);
-        if (updateWindow && !lubenweiSession) {
+        if (updateWindow && !topWindowSession) {
             overlay.update(getScale(), right);
         }
         Intent saveIntent = new Intent(Protocol.ACTION_SAVE_SCALE)
@@ -1200,8 +1314,8 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     }
 
     private void applyGeometry(Long vsync) {
-        if (lubenweiSession) {
-            reassertLubenweiGeometry();
+        if (topWindowSession) {
+            reassertTopWindowGeometry();
             return;
         }
         float offset = Math.round(screen.height * (1f - getScale()));
@@ -1242,13 +1356,13 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     }
 
     void onMotionEvent(MotionEvent event) {
-        if (lubenweiSession) {
-            if (lubenweiGestureRelay != null) {
-                lubenweiGestureRelay.onMotionEvent(event, screen.width, screen.height);
+        if (topWindowSession) {
+            if (topWindowGestureRelay != null) {
+                topWindowGestureRelay.onMotionEvent(event, screen.width, screen.height);
             }
             return;
         }
-        if (lubenweiActive) return;
+        if (topWindowActive) return;
         if (isOneHandedActive()) {
             if (innerBackGesture != null) {
                 innerBackGesture.onMotionEvent(event, screen.width, screen.height, getScale(), right);
@@ -1268,18 +1382,19 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
 
     PointF transform(SurfaceControl.Transaction tx, SurfaceControl leash, float offset) {
         background.apply(tx);
-        if (lubenweiSession) {
-            float targetOffset = Math.max(1f, screen.height * LUBENWEI_OFFSET_FRACTION);
+        PointF out = transformPoint.get();
+        if (topWindowSession) {
+            float targetOffset = Math.max(1f, screen.height * TOP_WINDOW_OFFSET_FRACTION);
             float p = Math.max(0f, Math.min(1f, offset / targetOffset));
-            float lbwScale = Geometry.lubenweiScale(screen.width, screen.height);
-            float targetX = (screen.width + lbwScale * screen.height) / 2f;
+            float twScale = Geometry.topWindowScale(screen.width, screen.height);
+            float targetX = (screen.width + twScale * screen.height) / 2f;
 
             float dsdx, dtdx, dtdy, dsdy, px, py;
             if (p >= 0.995f) {
                 // Exact 90-degree clockwise matrix placing portrait UI upright on the camera-side left 1/3
                 dsdx = 0f;
-                dtdx = lbwScale;
-                dtdy = -lbwScale;
+                dtdx = twScale;
+                dtdy = -twScale;
                 dsdy = 0f;
                 px = targetX;
                 py = 0f;
@@ -1287,7 +1402,7 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
                 double theta = p * (Math.PI / 2.0);
                 float cos = (float) Math.cos(theta);
                 float sin = (float) Math.sin(theta);
-                float sc = 1f + (lbwScale - 1f) * p;
+                float sc = 1f + (twScale - 1f) * p;
                 dsdx = sc * cos;
                 dtdx = sc * sin;
                 dtdy = -sc * sin;
@@ -1300,7 +1415,8 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
                 setWindowCropMethod.invoke(tx, leash, screen.width, screen.height);
                 setCornerRadiusMethod.invoke(tx, leash, screen.cornerRadius * p);
             } catch (Throwable ignored) {}
-            return new PointF(px, py);
+            out.set(px, py);
+            return out;
         }
 
         float y = offset;
@@ -1324,7 +1440,8 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
                         screen.height - gap / 2f);
             }
         }
-        return new PointF(x, y);
+        out.set(x, y);
+        return out;
     }
 
     private void openSettings() {
@@ -1341,10 +1458,10 @@ final class HandyRuntime implements DisplayManager.DisplayListener {
     @Override public void onDisplayChanged(int displayId) {
         if (displayId != Display.DEFAULT_DISPLAY) return;
         ScreenSpec changed = ScreenSpec.read(display, context.getResources().getDisplayMetrics().density);
-        if (lubenweiSession) {
+        if (topWindowSession) {
             if (changed.width >= 320 && changed.height > changed.width) {
                 screen = changed;
-                handler.post(this::reassertLubenweiGeometry);
+                handler.post(this::reassertTopWindowGeometry);
             }
             return;
         }

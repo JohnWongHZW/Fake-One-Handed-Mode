@@ -17,13 +17,11 @@ python setup_tools.py
 # 2. 编译、自动执行主机单元测试、DEX 打包、资源编译、对齐与签名
 python build.py
 
-# 3. 打包 Release 源码归档与 SHA-256 校验文件
+# 3. 整理 Release 产物目录（仅保留最终 APK）
 python package_release.py
 ```
 
 构建产物位于 `dist/` 目录：
-- `dist/OneHandedMode-1.2.5.apk`
-- `dist/OneHandedMode-1.2.5-source.zip`
-- `dist/OneHandedMode-1.2.5-SHA256SUMS.txt`
+- `dist/OneHandedMode-1.2.6.apk`
 
-首次构建会在 `tools/local-signing/` 自动生成本地签名密钥（不包含在源码归档中）。如需覆盖安装自己此前编译的版本，请妥善保留该签名密钥。
+首次构建会在 `tools/local-signing/` 自动生成本地签名密钥。如需覆盖安装自己此前编译的版本，请妥善保留该签名密钥。

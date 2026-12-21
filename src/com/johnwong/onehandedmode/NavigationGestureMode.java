@@ -43,7 +43,7 @@ final class NavigationGestureMode {
     private final Set<Class<?>> deoptimizedCallbackTypes = ConcurrentHashMap.newKeySet();
 
     private volatile boolean keepGestures = true;
-    private volatile boolean lubenweiActive;
+    private volatile boolean topWindowActive;
     private volatile Notification lastNotification;
     private volatile Object proxyService;
     private Method notifyMethod;
@@ -59,15 +59,15 @@ final class NavigationGestureMode {
         replayNow();
     }
 
-    /** While Lubenwei mode is active, keep native ONE_HANDED_ACTIVE visible to Launcher so portrait swipe-up stays quiet. */
-    void setLubenweiActive(boolean active) {
-        if (this.lubenweiActive == active) return;
-        this.lubenweiActive = active;
+    /** While Top Window Mode is active, keep native ONE_HANDED_ACTIVE visible to Launcher so portrait swipe-up stays quiet. */
+    void setTopWindowActive(boolean active) {
+        if (this.topWindowActive == active) return;
+        this.topWindowActive = active;
         replayNow();
     }
 
     private boolean shouldMaskOneHandedFlag() {
-        return keepGestures && !lubenweiActive;
+        return keepGestures && !topWindowActive;
     }
 
     void replayNow() {

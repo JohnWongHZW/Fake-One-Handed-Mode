@@ -33,6 +33,19 @@ final class HandySurround {
         void onResize(float scale, boolean finished);
     }
 
+    private static final Field PRIVATE_FLAGS_FIELD =
+            Reflect.findFieldOrNull(WindowManager.LayoutParams.class, "privateFlags");
+    private static final float[] GEAR_COS = new float[8];
+    private static final float[] GEAR_SIN = new float[8];
+
+    static {
+        for (int i = 0; i < 8; i++) {
+            double a = i * Math.PI / 4.0;
+            GEAR_COS[i] = (float) Math.cos(a);
+            GEAR_SIN[i] = (float) Math.sin(a);
+        }
+    }
+
     private final Handler uiHandler;
     private final Handler shellHandler;
     private final Listener listener;
@@ -362,17 +375,18 @@ final class HandySurround {
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         lp.setFitInsetsTypes(0);
         lp.setTitle(title);
-        try {
-            Field pf = WindowManager.LayoutParams.class.getDeclaredField("privateFlags");
-            pf.setAccessible(true);
-            // Exclude blank region from system back gesture & keep trusted overlay behavior
-            pf.setInt(lp, pf.getInt(lp) | 0x20000000 | 0x20);
-        } catch (Throwable ignored) {}
+        if (PRIVATE_FLAGS_FIELD != null) {
+            try {
+                // Exclude blank region from system back gesture & keep trusted overlay behavior
+                PRIVATE_FLAGS_FIELD.setInt(lp, PRIVATE_FLAGS_FIELD.getInt(lp) | 0x20000000 | 0x20);
+            } catch (Throwable ignored) {}
+        }
         return lp;
     }
 
     private final class SurroundView extends FrameLayout {
         private final boolean isSideStrip;
+        private final RectF tmpContentRect = new RectF();
         private boolean multiTouch;
         private float startX;
         private float startY;
@@ -476,9 +490,9 @@ final class HandySurround {
                         }
                         float scale = 1f - gapHeight / (float) height;
                         float left = right ? gapWidth : 0f;
-                        RectF content = new RectF(left, gapHeight, left + width * scale, height);
-                        content.inset(-edgeSlop * scale, -edgeSlop * scale);
-                        if (!content.contains(rx, ry)) {
+                        tmpContentRect.set(left, gapHeight, left + width * scale, height);
+                        tmpContentRect.inset(-edgeSlop * scale, -edgeSlop * scale);
+                        if (!tmpContentRect.contains(rx, ry)) {
                             if (!exitDoubleTap) {
                                 lastTapUpTime = -1L;
                                 shellHandler.post(listener::onExit);
@@ -546,9 +560,8 @@ final class HandySurround {
             canvas.drawCircle(cx, cy, gearOuter * 0.72f, strokePaint);
             canvas.drawCircle(cx, cy, gearInner, strokePaint);
             for (int i = 0; i < 8; i++) {
-                double angle = i * Math.PI / 4.0;
-                float cos = (float) Math.cos(angle);
-                float sin = (float) Math.sin(angle);
+                float cos = GEAR_COS[i];
+                float sin = GEAR_SIN[i];
                 canvas.drawLine(
                         cx + gearOuter * 0.78f * cos, cy + gearOuter * 0.78f * sin,
                         cx + gearOuter * 1.15f * cos, cy + gearOuter * 1.15f * sin,

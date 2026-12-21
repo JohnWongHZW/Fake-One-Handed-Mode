@@ -8,9 +8,8 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Matrix;
 import android.graphics.Point;
-import android.media.AudioAttributes;
+import android.hardware.display.DisplayManager;
 import android.media.AudioManager;
-import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -27,12 +26,11 @@ import java.lang.reflect.Method;
 
 /**
  * system_server controller:
- * - Coordinates Lubenwei mode hardware environment guard (media mute, auto-brightness, Wi-Fi,
- *   Bluetooth, Location) and relays rendering to SystemUI's native OneHanded display pipeline
- *   (zero DisplayDevice projection hacks, zero blur black borders).
- * - Locks portrait rotation while Lubenwei mode is active.
+ * - Coordinates Top Window Mode optional hardware guard (media mute, auto-brightness, Wi-Fi,
+ *   Bluetooth, Location) and relays rendering to SystemUI's native OneHanded display pipeline.
+ * - Locks portrait rotation while Top Window Mode is active.
  * - Handles global 3x Volume-Down emergency recovery for both modes.
- * - Runs DO_NOT_PILFER pointer monitoring for bottom swipe-and-hold and Lubenwei edge gestures.
+ * - Runs DO_NOT_PILFER pointer monitoring for bottom swipe-and-hold and Top Window edge mapping.
  */
 final class SystemServerController {
     private static final long MAX_SESSION_MS = 2L * 60L * 60L * 1000L;
@@ -44,13 +42,16 @@ final class SystemServerController {
 
     private AudioManager audio;
     private Object windowManager;
-    private LubenweiHardwareGuard hardwareGuard;
+    private TopWindowHardwareGuard hardwareGuard;
     private volatile ModuleConfig config;
     private volatile BottomSwipeHoldGesture systemSwipeHold;
     private Display defaultDisplay;
-    private final Matrix lbwInverseMatrix = new Matrix();
-    private volatile int lbwMatrixW;
-    private volatile int lbwMatrixH;
+    private volatile int cachedDisplayW;
+    private volatile int cachedDisplayH;
+    private volatile float cachedDensity = 3f;
+    private final Matrix topWindowInverseMatrix = new Matrix();
+    private volatile int topWindowMatrixW;
+    private volatile int topWindowMatrixH;
     private Method applyTransformMethod;
     private Method getDisplayIdMethod;
 
@@ -58,6 +59,8 @@ final class SystemServerController {
     private boolean failed;
     private boolean initialized;
     private boolean tickScheduled;
+    private int sessionGeneration;
+    private Runnable ackTimeoutTask;
     private volatile int syncedPercent;
     private volatile Runnable onPercentChanged;
     private String message = "等待系统启动";
@@ -66,6 +69,14 @@ final class SystemServerController {
     private int keys;
 
     volatile boolean active;
+
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) {}
+        @Override public void onDisplayRemoved(int displayId) {}
+        @Override public void onDisplayChanged(int displayId) {
+            if (displayId == Display.DEFAULT_DISPLAY) refreshDisplayMetrics();
+        }
+    };
 
     SystemServerController(Context c, ClassLoader cl, SharedPreferences prefs) {
         this.context = c;
@@ -92,7 +103,7 @@ final class SystemServerController {
                 if (active) syncSysUi(false, null);
             } else if ("toggle".equals(op)) {
                 if (active) {
-                    stop("卢本伟模式已关闭并恢复", false);
+                    stop("顶窗模式已关闭并恢复", false);
                 } else {
                     if (intent.getExtras() != null) {
                         config = ModuleConfig.fromBundle(intent.getExtras(), config);
@@ -117,11 +128,11 @@ final class SystemServerController {
         boolean pendingAudio = !active && hardwareGuard != null && hardwareGuard.hasPendingRestore();
         state.putBoolean("ready", (ready && !failed && !pendingAudio) || active);
         state.putBoolean("pendingAudio", pendingAudio);
-        state.putBoolean("bypassKeyguardActive", active && config.lbwBypassKeyguard);
+        state.putBoolean("bypassKeyguardActive", active && config.topWindowBypassKeyguard);
         state.putString("message", !Entry.hooksReady
                 ? "系统框架适配失败：" + Entry.hookFailure + "。请查看日志。"
                 : message);
-        state.putString("runtime", "lbwActive=" + active + "; pipeline=unified_onehanded");
+        state.putString("runtime", "topWindowActive=" + active + "; pipeline=unified_onehanded");
         return state;
     }
 
@@ -146,10 +157,7 @@ final class SystemServerController {
             audio = context.getSystemService(AudioManager.class);
             windowManager = Reflect.callStaticMethod(
                     Reflect.findClass("android.view.WindowManagerGlobal", loader), "getWindowManagerService");
-            Reflect.findMethodExact(audio.getClass(), "getDevicesForStream", int.class);
-            Reflect.findMethodExact(audio.getClass(), "getLastAudibleStreamVolume", int.class);
-            Reflect.findMethodExact(audio.getClass(), "getDevicesForAttributes", AudioAttributes.class);
-            hardwareGuard = new LubenweiHardwareGuard(context, audio);
+            hardwareGuard = new TopWindowHardwareGuard(context, audio);
             applyTransformMethod = Reflect.findMethodOrNull(MotionEvent.class, "applyTransform", Matrix.class);
             getDisplayIdMethod = Reflect.findMethodOrNull(InputEvent.class, "getDisplayId");
             ready = Entry.hooksReady;
@@ -169,6 +177,11 @@ final class SystemServerController {
             }
             WindowManager wm = context.getSystemService(WindowManager.class);
             if (wm != null) defaultDisplay = wm.getDefaultDisplay();
+            refreshDisplayMetrics();
+            try {
+                DisplayManager dm = context.getSystemService(DisplayManager.class);
+                if (dm != null) dm.registerDisplayListener(displayListener, handler);
+            } catch (Throwable ignored) {}
 
             systemSwipeHold = new BottomSwipeHoldGesture(context, handler, new BottomSwipeHoldGesture.Callback() {
                 @Override public boolean canStart() {
@@ -220,7 +233,7 @@ final class SystemServerController {
                 @Override public void onReceive(Context c, Intent i) {
                     String action = i.getAction();
                     if ("android.intent.action.USER_SWITCHED".equals(action)) {
-                        stop("已切换用户，退出卢本伟模式", true);
+                        stop("已切换用户，退出顶窗模式", true);
                     } else if (Intent.ACTION_SHUTDOWN.equals(action)) {
                         stop("正在关机，恢复系统状态", true);
                     }
@@ -245,34 +258,46 @@ final class SystemServerController {
         KeyguardManager km = context.getSystemService(KeyguardManager.class);
         if (!pm.isInteractive() || km.isKeyguardLocked()) throw new IllegalStateException("请先解锁手机");
 
-        int[] size = realScreenSize();
-        Geometry.lubenweiScale(size[0], size[1]);
+        refreshDisplayMetrics();
+        Geometry.topWindowScale(cachedDisplayW, cachedDisplayH);
 
         hardwareGuard.applyAll(config);
         try {
+            cancelAckTimeout();
+            final int gen = ++sessionGeneration;
             expires = SystemClock.elapsedRealtime() + MAX_SESSION_MS;
             keys = 0;
             active = true;
             lockPortraitRotation();
             scheduleTickIfNeeded();
 
-            // Verify SystemUI's unified OneHanded renderer enters Lubenwei session; rollback if SystemUI isn't active
+            // Verify SystemUI's unified renderer enters Top Window session; rollback if unresponsive
             final boolean[] sysUiAck = new boolean[1];
             syncSysUi(false, ok -> {
+                if (gen != sessionGeneration) return;
                 sysUiAck[0] = true;
+                cancelAckTimeout();
                 if (!ok && active) {
                     stop("请先在 LSPosed 勾选「系统界面 (com.android.systemui)」并重启", false);
                 }
             });
-            handler.postDelayed(() -> {
-                if (active && !sysUiAck[0]) {
-                    stop("SystemUI 单手渲染引擎未响应，已回滚硬件设置", false);
+            ackTimeoutTask = () -> {
+                if (gen == sessionGeneration && active && !sysUiAck[0]) {
+                    stop("SystemUI 渲染引擎未响应，已回滚设置", false);
                 }
-            }, 2200L);
-            message = "卢本伟模式已开启 · 再点关闭即可恢复全部设置";
+            };
+            handler.postDelayed(ackTimeoutTask, 2200L);
+            message = "顶窗模式已开启 · 再点关闭即可恢复原状";
         } catch (Throwable t) {
             stop("开启失败，已自动回退", false);
             throw new IllegalStateException(t);
+        }
+    }
+
+    private void cancelAckTimeout() {
+        if (ackTimeoutTask != null) {
+            handler.removeCallbacks(ackTimeoutTask);
+            ackTimeoutTask = null;
         }
     }
 
@@ -285,13 +310,21 @@ final class SystemServerController {
     }
 
     void stop(String reason, boolean alsoExitOneHanded) {
+        stop(reason, alsoExitOneHanded, true);
+    }
+
+    void stop(String reason, boolean alsoExitOneHanded, boolean syncSysUi) {
+        sessionGeneration++;
+        cancelAckTimeout();
         boolean wasActive = active;
         active = false;
         keys = 0;
         message = reason;
         Diagnostics.add(reason);
 
-        syncSysUiWithState(false, false, alsoExitOneHanded, null);
+        if (syncSysUi) {
+            syncSysUiWithState(false, false, alsoExitOneHanded, null);
+        }
         if (wasActive) {
             lockPortraitRotation();
         }
@@ -339,21 +372,21 @@ final class SystemServerController {
     }
 
     private void syncSysUi(boolean forceExitHand, AckCallback cb) {
-        syncSysUiWithState(active, active && config.lbwBypassKeyguard, forceExitHand, cb);
+        syncSysUiWithState(active, active && config.topWindowBypassKeyguard, forceExitHand, cb);
     }
 
-    private void syncSysUiWithState(boolean lbwActive, boolean bypassKeyguard, boolean forceExitHand, AckCallback cb) {
+    private void syncSysUiWithState(boolean topWindowActive, boolean bypassKeyguard, boolean forceExitHand, AckCallback cb) {
         try {
             Intent syncIntent = new Intent(Protocol.ACTION_INTERNAL_SYSUI_SYNC)
                     .setPackage("com.android.systemui")
-                    .putExtra(Protocol.EXTRA_LBW_ACTIVE, lbwActive)
-                    .putExtra(Protocol.EXTRA_LBW_BYPASS_KEYGUARD, bypassKeyguard)
+                    .putExtra(Protocol.EXTRA_TOP_WINDOW_ACTIVE, topWindowActive)
+                    .putExtra(Protocol.EXTRA_TOP_WINDOW_BYPASS_KEYGUARD, bypassKeyguard)
                     .putExtra(Protocol.EXTRA_FORCE_EXIT_HAND, forceExitHand);
             if (cb != null) {
                 context.sendOrderedBroadcast(syncIntent, null, new BroadcastReceiver() {
                     @Override public void onReceive(Context c, Intent i) {
                         Bundle res = getResultExtras(false);
-                        boolean ok = getResultCode() == 1 && res != null && res.getBoolean("lbwHandled");
+                        boolean ok = getResultCode() == 1 && res != null && res.getBoolean("topWindowHandled");
                         cb.onResult(ok);
                     }
                 }, handler, 0, null, null);
@@ -365,10 +398,12 @@ final class SystemServerController {
         }
     }
 
-    private int[] realScreenSize() {
+    @SuppressWarnings("deprecation")
+    private void refreshDisplayMetrics() {
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
         int w = dm.widthPixels;
         int h = dm.heightPixels;
+        float d = dm.density > 0f ? dm.density : 3f;
         if (defaultDisplay != null) {
             try {
                 Point sz = new Point();
@@ -379,41 +414,47 @@ final class SystemServerController {
                 }
             } catch (Throwable ignored) {}
         }
-        return new int[] {w, h};
+        cachedDisplayW = w;
+        cachedDisplayH = h;
+        cachedDensity = d;
     }
 
-    /** Checks whether a raw physical MotionEvent falls within the camera-side Lubenwei viewport. */
-    boolean isInsideLubenweiViewport(MotionEvent event) {
-        int[] sz = realScreenSize();
-        int w = sz[0], h = sz[1];
-        if (w < 320 || h <= w) return false;
-        float s = Geometry.lubenweiScale(w, h);
-        float density = context.getResources().getDisplayMetrics().density;
-        float marginPhys = 20f * density;
+    /** Checks whether a raw physical MotionEvent falls within the camera-side Top Window viewport. */
+    boolean isInsideTopWindowViewport(MotionEvent event) {
+        int w = cachedDisplayW;
+        int h = cachedDisplayH;
+        if (w < 320 || h <= w) {
+            refreshDisplayMetrics();
+            w = cachedDisplayW;
+            h = cachedDisplayH;
+            if (w < 320 || h <= w) return false;
+        }
+        float s = Geometry.topWindowScale(w, h);
+        float marginPhys = 20f * cachedDensity;
         float px = event.getRawX();
         float py = event.getRawY();
         return py >= -marginPhys && py <= s * w + marginPhys
                 && px >= -marginPhys && px <= w + marginPhys;
     }
 
-    /** Maps a raw physical system_server MotionEvent into logical portrait coordinates during Lubenwei mode. */
-    boolean mapLubenweiGlobalInput(MotionEvent event) {
+    /** Maps a raw physical system_server MotionEvent into logical portrait coordinates during Top Window Mode. */
+    boolean mapTopWindowGlobalInput(MotionEvent event) {
         if (applyTransformMethod == null || event == null) return false;
         try {
             if (getDisplayIdMethod != null
                     && !Integer.valueOf(Display.DEFAULT_DISPLAY).equals(getDisplayIdMethod.invoke(event))) {
                 return false;
             }
-            int[] sz = realScreenSize();
-            int w = sz[0], h = sz[1];
+            int w = cachedDisplayW;
+            int h = cachedDisplayH;
             if (w < 320 || h <= w) return false;
-            synchronized (lbwInverseMatrix) {
-                if (lbwMatrixW != w || lbwMatrixH != h) {
-                    lbwInverseMatrix.setValues(Geometry.lubenweiInverseMatrixValues(w, h));
-                    lbwMatrixW = w;
-                    lbwMatrixH = h;
+            synchronized (topWindowInverseMatrix) {
+                if (topWindowMatrixW != w || topWindowMatrixH != h) {
+                    topWindowInverseMatrix.setValues(Geometry.topWindowInverseMatrixValues(w, h));
+                    topWindowMatrixW = w;
+                    topWindowMatrixH = h;
                 }
-                applyTransformMethod.invoke(event, lbwInverseMatrix);
+                applyTransformMethod.invoke(event, topWindowInverseMatrix);
             }
             return true;
         } catch (Throwable ignored) {
@@ -436,13 +477,19 @@ final class SystemServerController {
      */
     void onSystemPointerEvent(MotionEvent event) {
         if (active) return;
-        int[] sz = realScreenSize();
         BottomSwipeHoldGesture g = systemSwipeHold;
         if (g == null || !config.gestureSwipeHold) return;
-        g.onMotionEvent(event, sz[0], sz[1]);
+        int w = cachedDisplayW;
+        int h = cachedDisplayH;
+        if (w <= 0 || h <= 0) {
+            refreshDisplayMetrics();
+            w = cachedDisplayW;
+            h = cachedDisplayH;
+        }
+        g.onMotionEvent(event, w, h);
     }
 
-    /** Global 3x Volume-Down within 2s emergency exit for BOTH One-Handed and Lubenwei modes. */
+    /** Global 3x Volume-Down within 2s emergency exit for BOTH One-Handed and Top Window modes. */
     void emergencyKey() {
         handler.post(() -> {
             long now = SystemClock.elapsedRealtime();

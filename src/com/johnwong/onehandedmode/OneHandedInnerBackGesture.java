@@ -24,6 +24,7 @@ final class OneHandedInnerBackGesture {
     }
 
     private final Context context;
+    private final KeyguardManager keyguardManager;
     private final Handler handler;
     private final Callback callback;
     private final float density;
@@ -38,6 +39,7 @@ final class OneHandedInnerBackGesture {
 
     OneHandedInnerBackGesture(Context context, Handler handler, Callback callback) {
         this.context = context;
+        this.keyguardManager = context.getSystemService(KeyguardManager.class);
         this.handler = handler;
         this.callback = callback;
         this.density = context.getResources().getDisplayMetrics().density;
@@ -138,8 +140,7 @@ final class OneHandedInnerBackGesture {
 
     private boolean isKeyguardLocked() {
         try {
-            KeyguardManager km = context.getSystemService(KeyguardManager.class);
-            return km != null && km.isKeyguardLocked();
+            return keyguardManager != null && keyguardManager.isKeyguardLocked();
         } catch (Throwable ignored) {
             return false;
         }

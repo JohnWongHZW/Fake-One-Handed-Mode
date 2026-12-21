@@ -10,11 +10,11 @@ import java.util.WeakHashMap;
 import io.github.libxposed.api.XposedModule;
 
 /**
- * Memory-only temporary keyguard security bypass active strictly while Lubenwei mode is running
+ * Memory-only temporary keyguard security bypass active strictly while Top Window Mode is running
  * AND the user has explicitly opted in after acknowledging the security prompt.
  *
  * Scoped purely inside com.android.systemui memory — never modifies LockSettings storage,
- * Keystore, or persistent device credentials. Turning off Lubenwei mode, triple-pressing
+ * Keystore, or persistent device credentials. Turning off Top Window Mode, triple-pressing
  * Volume-Down, or rebooting immediately restores full authentication.
  */
 final class KeyguardBypassHook {

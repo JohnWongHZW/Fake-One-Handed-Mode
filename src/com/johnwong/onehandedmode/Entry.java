@@ -22,9 +22,9 @@ import io.github.libxposed.api.XposedModule;
 
 /**
  * Unified libxposed API 102 module entry point dispatching cleanly across:
- * - system_server (Lubenwei hardware guard & portrait lock, global 3x Vol-Down emergency,
+ * - system_server (Top Window hardware guard & portrait lock, global 3x Vol-Down emergency,
  *   DO_NOT_PILFER pointer gestures for both modes, Xiaomi/Oplus WM adapters)
- * - com.android.systemui (Unified WMShell OneHanded & Lubenwei zero-border renderer, gestures,
+ * - com.android.systemui (Unified WMShell One-Handed & Top Window renderer, gestures,
  *   freeform/split coexistence, temporary keyguard bypass)
  * - optional launcher / sidebar packages (AOSP taskbar, ColorOS sidebar & canvas)
  */
@@ -76,7 +76,7 @@ public final class Entry extends XposedModule {
         ClassLoader loader = p.getClassLoader();
         startSystemBootstrap(loader);
 
-        // 1. Install minimal, stable portrait-lock (for Lubenwei) & global 3x Vol-Down emergency hooks
+        // 1. Install minimal, stable portrait-lock (for Top Window) & global 3x Vol-Down emergency hooks
         List<HookHandle> behaviorHooks = new ArrayList<>();
         try {
             Class<?> rotationClass = Reflect.findClass("com.android.server.wm.DisplayRotation", loader);
@@ -109,7 +109,7 @@ public final class Entry extends XposedModule {
 
             hooksReady = true;
             hookFailure = "";
-            Diagnostics.add("system_server 锁屏向与应急按键 Hook 已就绪（统一零黑边渲染管线）");
+            Diagnostics.add("system_server 方向锁定与应急按键 Hook 已就绪");
         } catch (Throwable t) {
             hooksReady = false;
             hookFailure = Diagnostics.concise(t);
@@ -152,8 +152,8 @@ public final class Entry extends XposedModule {
         try {
             installSystemPointerEventHook(context, loader, isXiaomi);
             Diagnostics.add(isXiaomi
-                    ? "系统底边横滑停顿、卢本伟边缘手势与小米顶边下拉映射已安装"
-                    : "系统底边横滑停顿与卢本伟边缘手势监听已安装");
+                    ? "系统底边横滑停顿、顶窗边缘手势与小米顶边下拉映射已安装"
+                    : "系统底边横滑停顿与顶窗边缘手势监听已安装");
         } catch (Throwable t) {
             Diagnostics.add("系统指针手势适配跳过: " + Diagnostics.concise(t));
         }
@@ -213,29 +213,29 @@ public final class Entry extends XposedModule {
         int statusBarRes = context.getResources().getIdentifier("status_bar_height", "dimen", "android");
         final int topInset = statusBarRes != 0 ? context.getResources().getDimensionPixelSize(statusBarRes) : 96;
         final boolean[] fromViewportTop = new boolean[1];
-        final boolean[] inLbwViewport = new boolean[1];
+        final boolean[] inTopWindowViewport = new boolean[1];
         deoptimize(receive);
         hook(receive).intercept(chain -> {
             MotionEvent event = (MotionEvent) chain.getArg(0);
             if (event != null) {
                 SystemServerController c = controller;
                 if (c != null && c.active) {
-                    // Map Lubenwei viewport touches into logical portrait space for system-edge gestures
-                    // (e.g., immersive transient bars) and completely suppress raw touches in the right 2/3 black area.
+                    // Map Top Window viewport touches into logical portrait space for system-edge gestures
+                    // (e.g., immersive transient bars) and suppress raw touches in the right 2/3 black area.
                     if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                        inLbwViewport[0] = c.isInsideLubenweiViewport(event);
+                        inTopWindowViewport[0] = c.isInsideTopWindowViewport(event);
                     }
-                    if (!inLbwViewport[0]) {
+                    if (!inTopWindowViewport[0]) {
                         return null;
                     }
-                    MotionEvent logicalLbw = MotionEvent.obtain(event);
+                    MotionEvent logicalTopWindow = MotionEvent.obtain(event);
                     try {
-                        if (c.mapLubenweiGlobalInput(logicalLbw)) {
-                            return chain.proceed(new Object[] {logicalLbw});
+                        if (c.mapTopWindowGlobalInput(logicalTopWindow)) {
+                            return chain.proceed(new Object[] {logicalTopWindow});
                         }
                         return null;
                     } finally {
-                        logicalLbw.recycle();
+                        logicalTopWindow.recycle();
                     }
                 }
                 boolean ohActive = space != null && space.isActive();
@@ -323,7 +323,9 @@ public final class Entry extends XposedModule {
                             if (cur == null) return;
                             String syncOp = intent.getStringExtra("op");
                             if ("stop".equals(syncOp)) {
-                                cur.stop("已退出卢本伟模式并恢复系统设置", false);
+                                boolean skipSysUi = intent.getBooleanExtra("skipSysUiSync", false);
+                                cur.stop(skipSysUi ? "已切换至单手模式并恢复顶窗设置" : "已退出顶窗模式并恢复系统设置",
+                                        false, !skipSysUi);
                             } else if ("inject_key".equals(syncOp)) {
                                 int keyCode = intent.getIntExtra("keyCode", 0);
                                 if (keyCode > 0) cur.injectKeyFallback(keyCode);

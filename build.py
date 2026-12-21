@@ -1,4 +1,4 @@
-"""Clean-build the standalone libxposed API 102 APK (Fake One-Handed Mode 1.2.5)."""
+"""Clean-build the standalone libxposed API 102 APK (Fake One-Handed Mode 1.2.6)."""
 from pathlib import Path
 import hashlib
 import os
@@ -35,7 +35,7 @@ def run(*args):
     subprocess.run(argv, check=True)
 
 
-VERSION = '1.2.5'
+VERSION = '1.2.6'
 API_JAR = ROOT / 'tools/libxposed-api-102.jar'
 SERVICE_JAR = ROOT / 'tools/libxposed-service-102.jar'
 if not API_JAR.exists() or not SERVICE_JAR.exists():

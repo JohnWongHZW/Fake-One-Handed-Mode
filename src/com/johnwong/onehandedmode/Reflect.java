@@ -69,14 +69,6 @@ public final class Reflect {
         }
     }
 
-    public static int getIntField(Object object, String name) {
-        return (Integer) getObjectField(object, name);
-    }
-
-    public static boolean getBooleanField(Object object, String name) {
-        return (Boolean) getObjectField(object, name);
-    }
-
     public static void setField(Object object, String name, Object value) {
         try {
             findField(object.getClass(), name).set(object, value);

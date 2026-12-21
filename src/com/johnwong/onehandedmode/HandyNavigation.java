@@ -17,7 +17,7 @@ import io.github.libxposed.api.XposedModule;
 
 /**
  * Keeps SystemUI navigation bar and gesture pill scaled and aligned under the shrunk screen,
- * and hides the vertical bar cleanly during Lubenwei landscape mode so the right 2/3 stays pure black.
+ * and hides the vertical bar cleanly during Top Window landscape mode so the right 2/3 stays pure black.
  */
 final class HandyNavigation {
     private final Set<View> bars = new HashSet<>();
@@ -28,7 +28,7 @@ final class HandyNavigation {
 
     private volatile float scale = 1f;
     private volatile float offsetX = 0f;
-    private volatile boolean hiddenForLubenwei;
+    private volatile boolean hiddenForTopWindow;
     private volatile boolean updatePosted;
 
     private final Runnable applyAll = new Runnable() {
@@ -119,9 +119,9 @@ final class HandyNavigation {
         scheduleApply();
     }
 
-    void setHiddenForLubenwei(boolean hidden) {
-        if (hiddenForLubenwei == hidden) return;
-        hiddenForLubenwei = hidden;
+    void setHiddenForTopWindow(boolean hidden) {
+        if (hiddenForTopWindow == hidden) return;
+        hiddenForTopWindow = hidden;
         if (hidden) {
             taskbarServer.update(0.01f, -4000f);
         } else {
@@ -131,7 +131,7 @@ final class HandyNavigation {
     }
 
     void reset() {
-        hiddenForLubenwei = false;
+        hiddenForTopWindow = false;
         update(1f, 0f);
     }
 
@@ -143,7 +143,7 @@ final class HandyNavigation {
     }
 
     private void apply(View view) {
-        if (hiddenForLubenwei) {
+        if (hiddenForTopWindow) {
             view.setAlpha(0f);
             return;
         }

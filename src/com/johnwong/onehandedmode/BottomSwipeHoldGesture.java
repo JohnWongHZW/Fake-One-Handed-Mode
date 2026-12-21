@@ -4,8 +4,6 @@ import android.content.Context;
 import android.content.res.Resources;
 import android.os.Handler;
 import android.os.SystemClock;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
@@ -179,12 +177,7 @@ final class BottomSwipeHoldGesture {
     }
 
     void vibrateConfirm() {
-        try {
-            Vibrator v = context.getSystemService(Vibrator.class);
-            if (v != null && v.hasVibrator()) {
-                v.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK));
-            }
-        } catch (Throwable ignored) {}
+        InputKeyInjector.vibrateConfirm(context);
     }
 
     private int dimensionOrDefault(int resId, int defaultDp) {
