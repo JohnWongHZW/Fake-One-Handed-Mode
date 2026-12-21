@@ -1,19 +1,29 @@
-# 构建
+# 本地构建说明 / Building from Source
 
-当前脚本面向 Windows，需要 Python 3.10+、JDK 17+，并将 `JAVA_HOME` 指向本机 JDK。
+本工程采用轻量化纯 Java + Python 构建脚本，无需配置 Gradle 缓存即可快速编译打包。
+
+## 环境要求 / Prerequisites
+
+- Windows 10/11（其他平台可自行准备 Android SDK 36+ 与 Build Tools 36+ 并设置 `ANDROID_HOME`）
+- Python 3.10+
+- JDK 17+（可通过 `JAVA_HOME` 指定路径）
+
+## 构建步骤 / Build Commands
 
 ```powershell
+# 1. 下载 Android SDK Platform 36、Build Tools 36 与 libxposed API/Service 102
 python setup_tools.py
-python tests/host_harness.py
-python tests/projection_harness.py
+
+# 2. 编译、自动执行主机单元测试、DEX 打包、资源编译、对齐与签名
 python build.py
+
+# 3. 打包 Release 源码归档与 SHA-256 校验文件
 python package_release.py
 ```
 
-`setup_tools.py` 下载 Android SDK Platform 36、Build Tools 36.0.0 和仅用于编译的 libxposed API 102，并校验下载文件。已有 SDK 时可设置 `ANDROID_HOME`；libxposed 编译依赖仍需放在 `tools/libxposed-api-102.jar`。
+构建产物位于 `dist/` 目录：
+- `dist/OneHandedMode-1.2.5.apk`
+- `dist/OneHandedMode-1.2.5-source.zip`
+- `dist/OneHandedMode-1.2.5-SHA256SUMS.txt`
 
-`build.py` 执行 Java 与 DEX 编译、资源打包、几何和反射测试、APK 签名及对齐校验。产物位于 `dist/`，`package_release.py` 生成源码压缩包和 SHA-256 校验文件。
-
-首次本地构建会在 `tools/local-signing/` 生成自己的签名密钥。该目录不提交到 GitHub，也不包含在源码包中。自行构建的 APK 与官方 Release 签名不同，不能直接覆盖安装；自己的后续构建需保留同一份密钥。
-
-测试使用 Android 边界替身，不代替真机的显示、触控与 LSPosed 注入测试。
+首次构建会在 `tools/local-signing/` 自动生成本地签名密钥（不包含在源码归档中）。如需覆盖安装自己此前编译的版本，请妥善保留该签名密钥。

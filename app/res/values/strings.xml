@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="module_description">恢复老安卓系统的单手模式逻辑，改变大份一样的降半屏。</string>
+    <string name="app_name">伪单手模式</string>
+    <string name="module_description">恢复老安卓系统的等比缩屏单手模式逻辑，告别降半屏，支持底部横滑停顿呼出，内置卢本伟模式。</string>
 </resources>

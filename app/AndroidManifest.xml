@@ -1,27 +1,82 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.johnwong.danshoumode" android:versionCode="7" android:versionName="1.2.0-preview">
-    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="35" />
-    <permission android:name="com.johnwong.danshoumode.permission.CONTROL" android:protectionLevel="signature" />
-    <uses-permission android:name="com.johnwong.danshoumode.permission.CONTROL" />
-    <application android:label="伪单手模式" android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:description="@string/module_description" android:allowBackup="false" android:supportsRtl="true"
-        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher">
-        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
+    package="com.johnwong.onehandedmode"
+    android:versionCode="125"
+    android:versionName="1.2.5">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
+
+    <permission
+        android:name="com.johnwong.onehandedmode.permission.CONTROL"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.johnwong.onehandedmode.permission.CONTROL" />
+
+    <application
+        android:name=".ModuleApp"
+        android:label="@string/app_name"
+        android:description="@string/module_description"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:allowBackup="false"
+        android:supportsRtl="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher">
+
+        <!-- Required by libxposed-service 102 for RemotePreferences & scope inspection -->
+        <provider
+            android:name="io.github.libxposed.service.XposedProvider"
+            android:authorities="com.johnwong.onehandedmode.XposedService"
+            android:exported="true" />
+
+        <receiver
+            android:name=".ScaleReceiver"
+            android:exported="true"
+            android:permission="android.permission.STATUS_BAR">
+            <intent-filter>
+                <action android:name="com.johnwong.onehandedmode.action.SAVE_SCALE" />
+            </intent-filter>
+        </receiver>
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <activity android:name=".LegacyActivity" android:exported="false" android:label="卢本伟模式" />
-        <service android:name=".HandTileService" android:exported="true" android:label="伪单手模式"
-            android:icon="@drawable/ic_tile_hand" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+
+        <service
+            android:name=".HandTileService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@drawable/ic_tile_hand"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
             <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
         </service>
-        <activity-alias android:name=".LauncherAlias" android:targetActivity=".MainActivity"
-            android:enabled="true" android:exported="true" android:label="伪单手模式" android:icon="@mipmap/ic_launcher">
+
+        <service
+            android:name=".LubenweiTileService"
+            android:exported="true"
+            android:label="卢本伟模式"
+            android:icon="@drawable/ic_tile_lubenwei"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
+
+        <activity-alias
+            android:name=".LauncherAlias"
+            android:targetActivity=".MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

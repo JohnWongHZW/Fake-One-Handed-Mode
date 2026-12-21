@@ -1,0 +1,21 @@
+Fake One-Handed Mode (伪单手模式)
+Copyright (C) 2026 流浪本子商人 (JohnWongHZW)
+
+This project is licensed under the GNU General Public License v3.0 (see LICENSE).
+
+This project references, adapts, or interacts with the following open-source works:
+
+1. https://github.com/wushidia/OnehandedMode and its upstream/fork projects (GNU General Public License v3.0)
+   The native WMShell OneHandedController / OneHandedDisplayAreaOrganizer adaptation,
+   RootDisplayAreaOrganizer background composition, surround window gesture handling,
+   navigation bar/taskbar scaling, launcher navigation gesture retention, and Xiaomi/Oplus
+   freeform & split-screen coexistence architectures are referenced and adapted from these works.
+
+2. Android Open Source Project (Apache License 2.0)
+   https://android.googlesource.com/platform/frameworks/base/
+   https://android.googlesource.com/platform/packages/apps/Launcher3/
+   Platform classes are hooked at runtime via libxposed API; no AOSP source is vendored.
+
+3. libxposed API and Service (Apache License 2.0)
+   https://github.com/libxposed/api
+   https://github.com/libxposed/service

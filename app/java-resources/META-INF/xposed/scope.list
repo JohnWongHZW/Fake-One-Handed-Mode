@@ -1,3 +1,6 @@
 system
 com.android.systemui
-com.miui.home
+com.android.launcher3
+com.google.android.apps.nexuslauncher
+com.coloros.smartsidebar
+com.oplus.pscanvas
